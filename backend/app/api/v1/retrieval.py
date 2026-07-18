@@ -9,6 +9,7 @@ from sqlalchemy.orm import Session
 from app.api.dependencies import require_roles
 from app.db.session import get_db
 from app.knowledge_bases.service import KnowledgeBaseAccessError, ensure_space_access
+from app.knowledge_bases.settings import retrieval_settings
 from app.models.domain import EmbeddingIndex, ModelProfile, ProviderConnection
 from app.models.user import User, UserRole
 from app.providers.service import current_runtime_configuration
@@ -38,7 +39,7 @@ async def retrieval_test(
     session: DbSession,
 ) -> RetrievalTestResponse:
     try:
-        ensure_space_access(
+        space = ensure_space_access(
             session,
             knowledge_base_id=payload.knowledge_base_id,
             user=current_user,
@@ -46,6 +47,7 @@ async def retrieval_test(
         )
     except (KnowledgeBaseAccessError, LookupError) as error:
         raise HTTPException(status_code=403, detail="Knowledge base is not available") from error
+    space_retrieval_settings = retrieval_settings(space)
     selected_index = (
         get_active_embedding_index(session)
         if payload.index_version is None
@@ -78,8 +80,8 @@ async def retrieval_test(
         payload.query,
         query_embedding=query_embedding,
         embedding_index_id=embedding_index_id,
-        dense_top_k=20,
-        lexical_top_k=20,
+        dense_top_k=space_retrieval_settings.dense_top_k,
+        lexical_top_k=space_retrieval_settings.lexical_top_k,
         result_limit=payload.top_k,
         scope=RetrievalScope(knowledge_base_ids=frozenset({payload.knowledge_base_id})),
     )
@@ -161,7 +163,7 @@ async def retrieval_test(
             enabled=query_embedding is not None,
             candidate_count=len(diagnostics.dense),
             returned_count=len(diagnostics.dense),
-            top_k=20,
+            top_k=space_retrieval_settings.dense_top_k,
             index_version=index_version,
             provider=embedding_connection.provider_type if embedding_connection else None,
             model=embedding_profile.provider_model_id if embedding_profile else None,
@@ -171,7 +173,7 @@ async def retrieval_test(
             enabled=True,
             candidate_count=len(diagnostics.lexical),
             returned_count=len(diagnostics.lexical),
-            top_k=20,
+            top_k=space_retrieval_settings.lexical_top_k,
         ),
         fusion=RetrievalStageDiagnostics(
             enabled=True,
