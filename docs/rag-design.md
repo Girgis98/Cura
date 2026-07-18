@@ -59,8 +59,8 @@ Only a bounded recent patient-visible history and a structured summary are suppl
 
 The default local model is `Alibaba-NLP/gte-Qwen2-1.5B-instruct`. Native
 Sentence Transformers uses the model's server-owned query prompt for queries
-and unprompted documents; an Infinity OpenAI-compatible endpoint is an
-equivalent dedicated-service option. Cura defaults to an 8,192-token input
+and unprompted documents; Infinity v2's native root-level embedding endpoint
+is an equivalent dedicated-service option. Cura defaults to an 8,192-token input
 ceiling, configurable up to the model window. Provider/model/revision,
 dimension, normalization, prefixes, and the input ceiling are tracked through
 the embedding-index lifecycle, so changing any of them triggers reindexing

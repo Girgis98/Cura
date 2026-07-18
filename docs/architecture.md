@@ -57,17 +57,23 @@ flowchart LR
 
 The frontend is never an authorization boundary. Every protected API request
 uses a bearer token that FastAPI verifies and maps to an active database user.
-The browser keeps the short-lived demo token in memory rather than durable
-browser storage.
+The browser keeps the short-lived demo token in per-tab `sessionStorage`,
+restores it only in that tab after a refresh, validates it through
+`GET /auth/me`, and clears it on logout, expiry, or a `401`. The database user
+status and role remain authoritative, so disabling a user or changing their
+role takes effect on their next protected request.
 
 ## Knowledge-base spaces and approval boundary
 
 A conversation has one non-null `knowledge_base_id`. Starting a conversation
 requires an authorized, published space; the server binds retrieval to that
-exact ID. Historic conversations remain readable to their owner as separate
-records, but a later message is rejected if its space is no longer available.
-Selecting a different space always starts a new conversation rather than
-mixing evidence or transcript context.
+exact ID. Conversation and message rows remain durable for audit and retention,
+but every transcript-bearing or mutating patient route rechecks current space
+access. A revoked member cannot recover historic answers or cited excerpts
+through an old conversation ID; restoring the grant restores access. The
+conversation list can retain safe metadata so the client can explain that
+state. Selecting a different space always starts a new conversation rather
+than mixing evidence or transcript context.
 
 Staff members create a draft space, choose its per-space ingestion/retrieval
 settings, upload documents, and publish only once every document is ready.
@@ -80,6 +86,7 @@ state machine:
 draft -> submitted -> under_review
 under_review -> changes_requested | rejected | approved
 approved -> processing -> ready | processing_failed
+processing_failed -> processing (staff retry of failed approved files only)
 any request -> archived
 ```
 
@@ -93,6 +100,12 @@ upload, preview, and review decision has an audit event. Rejected or archived
 pending attachments are deleted by the worker after the configured retention
 period (`CURA_PENDING_REVIEW_RETENTION_DAYS`, 30 days by default), while the
 request and audit history remain.
+
+Restricted and private spaces use explicit, server-enforced memberships in
+addition to owner/public checks. Admins and moderators can list, grant, and
+revoke those memberships; a user must exist before a grant is created. The
+user-facing catalogue is filtered by that authorization rule rather than by a
+frontend-only visibility flag.
 
 ## Request lifecycle
 
@@ -263,5 +276,6 @@ default dependency of the core Compose stack. See
 - [Provider design](provider-design.md)
 - [Security and privacy design](security.md)
 - [Observability](observability.md)
+- [Role workflow catalogue](user-workflows.md)
+- [Workflow audit and navigation map](workflow-audit.md)
 - [Evaluation](evaluation.md)
-- [Role-based user workflows](user-workflows.md)

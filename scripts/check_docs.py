@@ -23,6 +23,7 @@ REQUIRED_FILES = (
     Path("docs/provider-design.md"),
     Path("docs/rag-design.md"),
     Path("docs/security.md"),
+    Path("docs/workflow-audit.md"),
     Path("docs/user-workflows.md"),
 )
 

@@ -16,6 +16,7 @@ from contextlib import asynccontextmanager
 from decimal import Decimal, InvalidOperation
 from importlib import import_module
 from typing import Any
+from urllib.parse import urlsplit, urlunsplit
 
 import httpx
 
@@ -372,6 +373,235 @@ class OpenAICompatibleAdapter:
                 "The provider returned no usable reranking results",
             )
         return results
+
+
+def _infinity_native_base_url(base_url: str) -> str:
+    """Upgrade the old OpenAI-style Infinity URL to Infinity v2's API root.
+
+    Infinity v2 is OpenAI-schema aligned for embeddings, but it deliberately
+    exposes the endpoints at ``/models`` and ``/embeddings`` rather than under
+    ``/v1``.  Keeping this small compatibility conversion lets an existing
+    administrator connection continue to work after the adapter upgrade while
+    still passing query strings, fragments, and credentials through the normal
+    endpoint validator (which rejects them).
+    """
+
+    parsed = urlsplit(base_url.strip())
+    if parsed.path.rstrip("/") != "/v1":
+        return base_url
+    return urlunsplit((parsed.scheme, parsed.netloc, "/", parsed.query, parsed.fragment))
+
+
+class InfinityAdapter:
+    """Native adapter for Infinity v2's root-level embedding API.
+
+    Infinity's request and response bodies follow the OpenAI embedding schema,
+    but its v2 server intentionally serves ``GET /models`` and
+    ``POST /embeddings`` at the root.  It is therefore not interchangeable
+    with a generic adapter configured at ``.../v1``.
+    """
+
+    def __init__(
+        self,
+        *,
+        base_url: str,
+        api_key: str | None = None,
+        endpoint_policy: EndpointPolicy | None = None,
+        timeout_seconds: float = 30.0,
+    ) -> None:
+        self.endpoint = validate_endpoint_url(
+            _infinity_native_base_url(base_url), policy=endpoint_policy
+        )
+        self.api_key = api_key
+        self.timeout_seconds = timeout_seconds
+
+    def _headers(self) -> dict[str, str]:
+        headers = {"Accept": "application/json"}
+        if self.api_key:
+            headers["Authorization"] = f"Bearer {self.api_key}"
+        return headers
+
+    def _url(self, suffix: str) -> str:
+        return f"{self.endpoint.url.rstrip('/')}/{suffix.lstrip('/')}"
+
+    @asynccontextmanager
+    async def _client(self) -> AsyncIterator[httpx.AsyncClient]:
+        async with httpx.AsyncClient(
+            timeout=self.timeout_seconds,
+            follow_redirects=False,
+            headers=self._headers(),
+        ) as client:
+            yield client
+
+    async def discover_models(self) -> list[ProviderModel]:
+        try:
+            async with self._client() as client:
+                response = await client.get(self._url("models"))
+                if response.is_error:
+                    raise _normalize_error(response)
+                payload = response.json()
+        except ProviderError:
+            raise
+        except (httpx.HTTPError, ValueError) as error:
+            if isinstance(error, httpx.HTTPError):
+                raise _network_error(error) from error
+            raise ProviderError(
+                ProviderErrorCode.INVALID_PROVIDER_RESPONSE,
+                "Infinity returned invalid model metadata",
+            ) from error
+
+        raw_models = payload.get("data", []) if isinstance(payload, dict) else []
+        if not isinstance(raw_models, list):
+            raise ProviderError(
+                ProviderErrorCode.INVALID_PROVIDER_RESPONSE,
+                "Infinity returned invalid model metadata",
+            )
+
+        models: list[ProviderModel] = []
+        for model in raw_models:
+            if not isinstance(model, dict) or not isinstance(model.get("id"), str):
+                continue
+            raw_capabilities = model.get("capabilities")
+            capabilities = (
+                {value for value in raw_capabilities if isinstance(value, str)}
+                if isinstance(raw_capabilities, list)
+                else set()
+            )
+            # A single Infinity v2 process may host rerankers and multimodal
+            # models too.  This provider role is embeddings only, so do not
+            # offer a non-embedding model for index creation.
+            if "embed" not in capabilities:
+                continue
+            context_window = model.get("context_length", model.get("max_input_length"))
+            dimensions = model.get("embedding_dimensions", model.get("dimensions"))
+            models.append(
+                ProviderModel(
+                    model_id=model["id"],
+                    display_name=str(model.get("name") or model["id"]),
+                    capabilities=ModelCapabilities(
+                        embeddings=True,
+                        context_window=context_window
+                        if isinstance(context_window, int) and context_window > 0
+                        else None,
+                        embedding_dimensions=dimensions
+                        if isinstance(dimensions, int) and dimensions > 0
+                        else None,
+                        capability_source=CapabilitySource.PROVIDER_METADATA,
+                    ),
+                    description=str(model.get("description"))
+                    if isinstance(model.get("description"), str)
+                    else None,
+                    metadata={
+                        key: str(value)
+                        for key, value in model.items()
+                        if key in {"backend", "owned_by", "object"}
+                        and isinstance(value, (str, int, float))
+                    },
+                )
+            )
+        return models
+
+    async def validate_model(self, model_id: str) -> ModelCapabilities:
+        vectors = await self.embed(
+            model_id=model_id,
+            texts=["Embedding validation sample."],
+            settings=EmbeddingSettings(batch_size=1, input_type="document"),
+        )
+        return ModelCapabilities(
+            embeddings=True,
+            embedding_dimensions=len(vectors[0]),
+            capability_source=CapabilitySource.RUNTIME_PROBE,
+        )
+
+    async def embed(
+        self,
+        *,
+        model_id: str,
+        texts: Sequence[str],
+        settings: EmbeddingSettings,
+    ) -> list[list[float]]:
+        if not texts:
+            return []
+        # Infinity v2 is OpenAI-schema aligned but requires its native root
+        # endpoint.  Float vectors avoid a base64 decoding ambiguity in the
+        # application-owned embedding index implementation.
+        payload = {
+            "model": model_id,
+            "input": list(texts),
+            "encoding_format": "float",
+        }
+        try:
+            async with self._client() as client:
+                response = await client.post(self._url("embeddings"), json=payload)
+                if response.is_error:
+                    raise _normalize_error(response)
+                body = response.json()
+        except ProviderError:
+            raise
+        except (httpx.HTTPError, ValueError) as error:
+            if isinstance(error, httpx.HTTPError):
+                raise _network_error(error) from error
+            raise ProviderError(
+                ProviderErrorCode.INVALID_PROVIDER_RESPONSE,
+                "Infinity returned invalid embeddings",
+            ) from error
+
+        raw_vectors = body.get("data", []) if isinstance(body, dict) else []
+        if not isinstance(raw_vectors, list):
+            raise ProviderError(
+                ProviderErrorCode.INVALID_PROVIDER_RESPONSE,
+                "Infinity returned invalid embeddings",
+            )
+        vectors_by_index: dict[int, list[float]] = {}
+        try:
+            for item in raw_vectors:
+                if not isinstance(item, dict):
+                    raise TypeError
+                index = item.get("index")
+                if (
+                    isinstance(index, bool)
+                    or not isinstance(index, int)
+                    or index in vectors_by_index
+                ):
+                    raise ValueError
+                vectors_by_index[index] = list(map(float, item["embedding"]))
+        except (KeyError, TypeError, ValueError) as error:
+            raise ProviderError(
+                ProviderErrorCode.INVALID_PROVIDER_RESPONSE,
+                "Infinity returned invalid embeddings",
+            ) from error
+
+        expected_indices = set(range(len(texts)))
+        if set(vectors_by_index) != expected_indices or any(
+            not vector for vector in vectors_by_index.values()
+        ):
+            raise ProviderError(
+                ProviderErrorCode.INVALID_PROVIDER_RESPONSE,
+                "Infinity returned invalid embeddings",
+            )
+        vectors = [vectors_by_index[index] for index in range(len(texts))]
+        dimensions = len(vectors[0])
+        if any(len(vector) != dimensions for vector in vectors):
+            raise ProviderError(
+                ProviderErrorCode.EMBEDDING_DIMENSION_MISMATCH,
+                "Infinity returned inconsistent embedding dimensions",
+            )
+        return vectors
+
+    async def stream_chat(
+        self,
+        *,
+        model_id: str,
+        messages: Sequence[ChatMessage],
+        settings: GenerationSettings,
+    ) -> AsyncIterator[GenerationEvent]:
+        del model_id, messages, settings
+        if False:  # pragma: no cover - keeps the method an async generator
+            yield GenerationEvent(GenerationEventType.COMPLETED)
+        raise ProviderError(
+            ProviderErrorCode.UNSUPPORTED_CAPABILITY,
+            "Infinity embedding provider does not generate chat responses",
+        )
 
 
 class NativeHuggingFaceEmbeddingAdapter:

@@ -1,7 +1,7 @@
 "use client";
 
 import { ChangeEvent, FormEvent, useCallback, useEffect, useMemo, useState } from "react";
-import { RefreshCw, Search, Trash2, Upload, XCircle } from "lucide-react";
+import { RefreshCw, Search, Trash2, Upload, UserMinus, UserPlus, XCircle } from "lucide-react";
 
 import { useAuth } from "@/components/auth-provider";
 import { Button } from "@/components/ui/button";
@@ -17,10 +17,13 @@ import type {
   DocumentResponse,
   KnowledgeBase,
   KnowledgeBaseListResponse,
+  KnowledgeBaseMembership,
+  KnowledgeBaseMembershipListResponse,
   KnowledgeBaseResponse,
   KnowledgeDocument,
   RetrievalTestResponse,
-  SpaceIngestionSettings
+  SpaceIngestionSettings,
+  KnowledgeBaseVisibility
 } from "@/lib/types";
 import { cn } from "@/lib/utils";
 
@@ -44,10 +47,16 @@ export function KnowledgeBaseWorkspace() {
   const [selectedKnowledgeBaseId, setSelectedKnowledgeBaseId] = useState("");
   const [newSpaceName, setNewSpaceName] = useState("");
   const [newSpaceDescription, setNewSpaceDescription] = useState("");
+  const [newSpaceVisibility, setNewSpaceVisibility] = useState<KnowledgeBaseVisibility>("restricted");
+  const [spaceName, setSpaceName] = useState("");
+  const [spaceDescription, setSpaceDescription] = useState("");
+  const [spaceVisibility, setSpaceVisibility] = useState<KnowledgeBaseVisibility>("restricted");
   const [chunkWindowTokens, setChunkWindowTokens] = useState("400");
   const [chunkOverlapPercent, setChunkOverlapPercent] = useState("15");
   const [minimumChunkTokens, setMinimumChunkTokens] = useState("40");
   const [selectedDocument, setSelectedDocument] = useState<KnowledgeDocument | null>(null);
+  const [memberships, setMemberships] = useState<KnowledgeBaseMembership[]>([]);
+  const [membershipEmail, setMembershipEmail] = useState("");
   const [preview, setPreview] = useState<DocumentPreview | null>(null);
   const [file, setFile] = useState<File | null>(null);
   const [title, setTitle] = useState("");
@@ -96,6 +105,18 @@ export function KnowledgeBaseWorkspace() {
     setSelectedKnowledgeBaseId((current) => current || response.items[0]?.id || "");
   }, [accessToken]);
 
+  const loadMemberships = useCallback(async () => {
+    if (!accessToken || !selectedKnowledgeBaseId) {
+      setMemberships([]);
+      return;
+    }
+    const response = await apiRequest<KnowledgeBaseMembershipListResponse>(
+      `/knowledge-bases/${selectedKnowledgeBaseId}/memberships`,
+      { accessToken }
+    );
+    setMemberships(response.items);
+  }, [accessToken, selectedKnowledgeBaseId]);
+
   useEffect(() => {
     if (!accessToken) {
       return;
@@ -121,12 +142,21 @@ export function KnowledgeBaseWorkspace() {
   useEffect(() => {
     if (!selectedSpace) return;
     const settings = selectedSpace.ingestion_settings;
+    setSpaceName(selectedSpace.name);
+    setSpaceDescription(selectedSpace.description);
+    setSpaceVisibility(selectedSpace.visibility);
     setChunkWindowTokens(String(settings.chunk_size_tokens));
     setChunkOverlapPercent(
       String(Math.round((settings.chunk_overlap_tokens / settings.chunk_size_tokens) * 100))
     );
     setMinimumChunkTokens(String(settings.minimum_chunk_tokens));
   }, [selectedSpace]);
+
+  useEffect(() => {
+    void loadMemberships().catch((requestError: unknown) => {
+      setError(isApiError(requestError) ? requestError.message : "Unable to load space members.");
+    });
+  }, [loadMemberships]);
 
   function requestedIngestionSettings(): SpaceIngestionSettings | null {
     const chunkSize = Number(chunkWindowTokens);
@@ -300,7 +330,7 @@ export function KnowledgeBaseWorkspace() {
         json: {
           name: newSpaceName.trim(),
           description: newSpaceDescription.trim(),
-          visibility: "restricted",
+          visibility: newSpaceVisibility,
           access_rules: {},
           ingestion_settings: ingestionSettings
         }
@@ -309,6 +339,7 @@ export function KnowledgeBaseWorkspace() {
       setSelectedKnowledgeBaseId(response.knowledge_base.id);
       setNewSpaceName("");
       setNewSpaceDescription("");
+      setNewSpaceVisibility("restricted");
     } catch (requestError) {
       setError(isApiError(requestError) ? requestError.message : "Unable to create the knowledge base.");
     } finally {
@@ -348,6 +379,29 @@ export function KnowledgeBaseWorkspace() {
     }
   }
 
+  async function saveSpaceDetails(event: FormEvent<HTMLFormElement>) {
+    event.preventDefault();
+    if (!accessToken || !selectedSpace || !spaceName.trim()) return;
+    setWorking("space-details");
+    setError(null);
+    try {
+      const response = await apiRequest<KnowledgeBaseResponse>(`/knowledge-bases/${selectedSpace.id}`, {
+        method: "PATCH",
+        accessToken,
+        json: {
+          name: spaceName.trim(),
+          description: spaceDescription.trim(),
+          visibility: spaceVisibility
+        }
+      });
+      setSpaces((current) => current.map((space) => space.id === response.knowledge_base.id ? response.knowledge_base : space));
+    } catch (requestError) {
+      setError(isApiError(requestError) ? requestError.message : "Unable to save space details.");
+    } finally {
+      setWorking(null);
+    }
+  }
+
   async function publishSpace() {
     if (!accessToken || !selectedSpace) return;
     setWorking("publish-space");
@@ -360,6 +414,60 @@ export function KnowledgeBaseWorkspace() {
       setSpaces((current) => current.map((space) => space.id === response.knowledge_base.id ? response.knowledge_base : space));
     } catch (requestError) {
       setError(isApiError(requestError) ? requestError.message : "Unable to publish the knowledge base.");
+    } finally {
+      setWorking(null);
+    }
+  }
+
+  async function archiveSpace() {
+    if (!accessToken || !selectedSpace || !window.confirm(`Archive ${selectedSpace.name}? It will no longer be available to patients.`)) return;
+    setWorking("archive-space");
+    setError(null);
+    try {
+      const response = await apiRequest<KnowledgeBaseResponse>(`/knowledge-bases/${selectedSpace.id}/archive`, {
+        method: "POST",
+        accessToken
+      });
+      setSpaces((current) => current.map((space) => space.id === response.knowledge_base.id ? response.knowledge_base : space));
+    } catch (requestError) {
+      setError(isApiError(requestError) ? requestError.message : "Unable to archive the knowledge base.");
+    } finally {
+      setWorking(null);
+    }
+  }
+
+  async function grantMember(event: FormEvent<HTMLFormElement>) {
+    event.preventDefault();
+    if (!accessToken || !selectedSpace || !membershipEmail.trim()) return;
+    setWorking("grant-member");
+    setError(null);
+    try {
+      await apiRequest<void>(`/knowledge-bases/${selectedSpace.id}/memberships`, {
+        method: "POST",
+        accessToken,
+        json: { email: membershipEmail.trim() }
+      });
+      setMembershipEmail("");
+      await loadMemberships();
+    } catch (requestError) {
+      setError(isApiError(requestError) ? requestError.message : "Unable to grant access.");
+    } finally {
+      setWorking(null);
+    }
+  }
+
+  async function revokeMember(membership: KnowledgeBaseMembership) {
+    if (!accessToken || !selectedSpace || !window.confirm(`Remove ${membership.email} from this space?`)) return;
+    setWorking(`revoke-member-${membership.id}`);
+    setError(null);
+    try {
+      await apiRequest<void>(`/knowledge-bases/${selectedSpace.id}/memberships/${membership.id}`, {
+        method: "DELETE",
+        accessToken
+      });
+      setMemberships((current) => current.filter((item) => item.id !== membership.id));
+    } catch (requestError) {
+      setError(isApiError(requestError) ? requestError.message : "Unable to revoke access.");
     } finally {
       setWorking(null);
     }
@@ -390,6 +498,7 @@ export function KnowledgeBaseWorkspace() {
           <form className="grid gap-3 sm:grid-cols-2" onSubmit={(event) => void createSpace(event)}>
             <label className="text-sm font-medium text-ink">Space name<Input value={newSpaceName} onChange={(event) => setNewSpaceName(event.target.value)} maxLength={200} required /></label>
             <label className="text-sm font-medium text-ink">Description<Input value={newSpaceDescription} onChange={(event) => setNewSpaceDescription(event.target.value)} maxLength={4000} /></label>
+            <label className="text-sm font-medium text-ink">Visibility<select className="cura-field" value={newSpaceVisibility} onChange={(event) => setNewSpaceVisibility(event.target.value as KnowledgeBaseVisibility)}><option value="restricted">Restricted (explicit members)</option><option value="public">Public (all signed-in patients)</option><option value="private">Private (creating staff owner)</option></select></label>
             <fieldset className="grid gap-3 rounded-lg border border-line/20 p-3 sm:col-span-2 sm:grid-cols-3">
               <legend className="px-1 text-sm font-semibold text-ink">Initial chunking</legend>
               <label className="text-sm font-medium text-ink">
@@ -412,7 +521,19 @@ export function KnowledgeBaseWorkspace() {
           </form>
           <div className="space-y-3">
             <label className="block text-sm font-medium text-ink">Selected space<select className="cura-field mt-1" value={selectedKnowledgeBaseId} onChange={(event) => setSelectedKnowledgeBaseId(event.target.value)}><option value="">Choose a space</option>{spaces.map((space) => <option key={space.id} value={space.id}>{space.name} · {space.status}</option>)}</select></label>
-            {selectedSpace ? <div className="flex items-center gap-3"><StatusBadge tone={selectedSpace.status === "published" ? "positive" : selectedSpace.status === "processing" ? "warning" : "neutral"}>{selectedSpace.status}</StatusBadge><Button type="button" variant="secondary" onClick={() => void publishSpace()} disabled={working !== null || selectedSpace.status === "published"}>Publish when documents are ready</Button></div> : null}
+            {selectedSpace ? <div className="flex flex-wrap items-center gap-3"><StatusBadge tone={selectedSpace.status === "published" ? "positive" : selectedSpace.status === "processing" ? "warning" : "neutral"}>{selectedSpace.status}</StatusBadge><Button type="button" variant="secondary" onClick={() => void publishSpace()} disabled={working !== null || selectedSpace.status === "published" || selectedSpace.status === "archived"}>Publish when documents are ready</Button><Button type="button" variant="ghost" onClick={() => void archiveSpace()} disabled={working !== null || selectedSpace.status === "archived"}>Archive space</Button></div> : null}
+            {selectedSpace ? (
+              <form className="space-y-3 rounded-lg border border-line/20 p-3" onSubmit={(event) => void saveSpaceDetails(event)}>
+                <div>
+                  <p className="text-sm font-semibold text-ink">Space details and visibility</p>
+                  <p className="mt-1 text-xs leading-5 text-ink-muted">Restricted access is enforced through explicit member grants below. Provider and model configuration remains a system-wide runtime setting.</p>
+                </div>
+                <label className="block text-sm font-medium text-ink">Name<Input value={spaceName} onChange={(event) => setSpaceName(event.target.value)} maxLength={200} required disabled={working !== null || selectedSpace.status === "archived"} /></label>
+                <label className="block text-sm font-medium text-ink">Description<Textarea value={spaceDescription} onChange={(event) => setSpaceDescription(event.target.value)} maxLength={4000} disabled={working !== null || selectedSpace.status === "archived"} /></label>
+                <label className="block text-sm font-medium text-ink">Visibility<select className="cura-field" value={spaceVisibility} onChange={(event) => setSpaceVisibility(event.target.value as KnowledgeBaseVisibility)} disabled={working !== null || selectedSpace.status === "archived"}><option value="restricted">Restricted (explicit members)</option><option value="public">Public (all signed-in patients)</option><option value="private">Private (space owner)</option></select></label>
+                <Button type="submit" size="small" disabled={working !== null || !spaceName.trim() || selectedSpace.status === "archived"}>{working === "space-details" ? "Saving…" : "Save space details"}</Button>
+              </form>
+            ) : null}
             {selectedSpace ? (
               <form className="space-y-3 rounded-lg border border-line/20 p-3" onSubmit={(event) => void saveIngestionSettings(event)}>
                 <div>
@@ -438,6 +559,44 @@ export function KnowledgeBaseWorkspace() {
                   {working === "ingestion-settings" ? "Saving…" : "Save ingestion settings"}
                 </Button>
               </form>
+            ) : null}
+            {selectedSpace && selectedSpace.visibility !== "public" ? (
+              <section className="space-y-3 rounded-lg border border-line/20 p-3">
+                <div>
+                  <p className="text-sm font-semibold text-ink">Authorized members</p>
+                  <p className="mt-1 text-xs leading-5 text-ink-muted">
+                    Restricted spaces are visible only to their owner and these explicit members. Private spaces remain available to their owner; grants are useful when staff policy permits shared access.
+                  </p>
+                </div>
+                <form className="flex flex-wrap gap-2" onSubmit={(event) => void grantMember(event)}>
+                  <Input
+                    aria-label="Member email"
+                    type="email"
+                    value={membershipEmail}
+                    onChange={(event) => setMembershipEmail(event.target.value)}
+                    placeholder="member@example.com"
+                    maxLength={320}
+                    required
+                    disabled={working !== null}
+                  />
+                  <Button type="submit" size="small" disabled={working !== null || !membershipEmail.trim()}>
+                    <UserPlus className="mr-1 h-3.5 w-3.5" aria-hidden="true" />
+                    {working === "grant-member" ? "Granting…" : "Grant access"}
+                  </Button>
+                </form>
+                <ul className="space-y-2">
+                  {memberships.map((membership) => (
+                    <li key={membership.id} className="flex flex-wrap items-center justify-between gap-2 rounded-md bg-mist px-3 py-2 text-sm">
+                      <span><span className="font-medium text-ink">{membership.display_name}</span><span className="ml-1 text-ink-muted">{membership.email}</span></span>
+                      <Button size="small" variant="ghost" onClick={() => void revokeMember(membership)} disabled={working !== null}>
+                        <UserMinus className="mr-1 h-3.5 w-3.5" aria-hidden="true" />
+                        {working === `revoke-member-${membership.id}` ? "Removing…" : "Remove"}
+                      </Button>
+                    </li>
+                  ))}
+                  {memberships.length === 0 ? <li className="text-sm text-ink-muted">No explicit members yet.</li> : null}
+                </ul>
+              </section>
             ) : null}
           </div>
         </CardContent>
@@ -473,7 +632,7 @@ export function KnowledgeBaseWorkspace() {
                   Language (optional)
                   <Input value={language} onChange={(event) => setLanguage(event.target.value)} maxLength={32} placeholder="en" />
                 </label>
-                <Button type="submit" className="w-full" disabled={working !== null || !selectedKnowledgeBaseId}>
+                <Button type="submit" className="w-full" disabled={working !== null || !selectedKnowledgeBaseId || selectedSpace?.status === "archived"}>
                   <Upload className="mr-2 h-4 w-4" aria-hidden="true" />
                   {working === "upload" ? "Uploading…" : "Upload document"}
                 </Button>
@@ -489,7 +648,7 @@ export function KnowledgeBaseWorkspace() {
             <CardContent>
               <form className="space-y-3" onSubmit={(event) => void testRetrieval(event)}>
                 <Textarea value={query} onChange={(event) => setQuery(event.target.value)} placeholder="Ask a known question about the documents…" />
-                <Button type="submit" className="w-full" disabled={working !== null || !query.trim() || !selectedKnowledgeBaseId}>
+                <Button type="submit" className="w-full" disabled={working !== null || !query.trim() || !selectedKnowledgeBaseId || selectedSpace?.status === "archived"}>
                   <Search className="mr-2 h-4 w-4" aria-hidden="true" />
                   Test retrieval
                 </Button>

@@ -164,7 +164,7 @@ CATALOG_DESCRIPTORS: tuple[ProviderDescriptor, ...] = (
     _descriptor(
         ProviderType.INFINITY,
         "Infinity embeddings",
-        ProviderIntegrationFamily.OPENAI_COMPATIBLE,
+        ProviderIntegrationFamily.SPECIAL,
         _EMBEDDINGS,
         AccessTier.LOCAL,
         ("base_url",),

@@ -41,7 +41,8 @@ patient-specific conversations.
 
 See [the architecture](docs/architecture.md), [RAG design](docs/rag-design.md),
 [handoff design](docs/handoff.md), [provider design](docs/provider-design.md),
-[security design](docs/security.md), and [API guide](docs/api.md) for the
+[security design](docs/security.md), [user workflows](docs/user-workflows.md),
+[workflow audit](docs/workflow-audit.md), and [API guide](docs/api.md) for the
 implementation boundaries.
 
 ## Quick start with Docker Compose
@@ -166,7 +167,7 @@ INFINITY_DEVICE=cuda
 INFINITY_DTYPE=bfloat16
 INFINITY_BATCH_SIZE=4
 VLLM_CHAT_MODEL=Qwen/Qwen2.5-1.5B-Instruct
-VLLM_CHAT_GPU_MEMORY_UTILIZATION=0.32
+VLLM_CHAT_GPU_MEMORY_UTILIZATION=0.30
 VLLM_CHAT_MAX_MODEL_LEN=4096
 VLLM_EMBEDDING_MODEL=BAAI/bge-small-en-v1.5
 VLLM_EMBEDDING_GPU_MEMORY_UTILIZATION=0.08
@@ -177,14 +178,15 @@ HF_TOKEN=
 
 Changing an Infinity or vLLM model is a deployment change: update `.env` and
 recreate the relevant service. Cura never tries to launch or restart a model
-container from an admin browser. Use `http://infinity:7997/v1`,
+container from an admin browser. Use `http://infinity:7997` for Infinity v2
+(it serves native `GET /models` and `POST /embeddings` at the root),
 `http://vllm-chat:8000/v1`, `http://vllm-embeddings:8000/v1`, or
 `http://vllm-reranker:8000/v1` in Provider setup. The reranker is optional;
 when it is unavailable or unconfigured, Cura preserves RRF ordering and
 records the skip rather than switching providers.
 
 Compose explicitly passes the NVIDIA GPU to enabled local model services. The
-vLLM defaults reserve 32%, 8%, and 11% of a shared GPU for chat, embedding,
+vLLM defaults reserve 30%, 8%, and 11% of a shared GPU for chat, embedding,
 and reranking respectively while Infinity runs GTE. This is deliberately
 conservative for a 16 GB card and leaves room for a selected Ollama model.
 Raise a reservation only after measuring available VRAM.

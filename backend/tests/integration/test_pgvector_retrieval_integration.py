@@ -10,12 +10,15 @@ from __future__ import annotations
 import asyncio
 import os
 import shutil
+from collections.abc import Generator
 from datetime import UTC, datetime, timedelta
 from pathlib import Path
 
 import pytest
 from app.conversations.service import ConversationAccessError, get_patient_conversation
+from app.core.security import create_access_token
 from app.db.base import Base
+from app.db.session import get_db
 from app.handoff.service import (
     HandoffConflictError,
     claim_conversation,
@@ -23,7 +26,7 @@ from app.handoff.service import (
     request_handoff,
     return_to_ai,
 )
-from app.ingestion.service import create_pending_review_document
+from app.ingestion.service import create_pending_review_document, queue_reindex
 from app.ingestion.storage import DocumentStorage, ValidatedUpload
 from app.ingestion.types import DocumentFormat
 from app.knowledge_bases.service import (
@@ -32,10 +35,15 @@ from app.knowledge_bases.service import (
     begin_review,
     create_request,
     finalize_request_processing,
+    grant_membership,
     purge_expired_pending_review_documents,
     reject_request,
+    remove_request_document,
+    retry_request_processing,
+    revoke_membership,
     submit_request,
 )
+from app.main import app
 from app.models.domain import (
     ChunkEmbedding,
     Conversation,
@@ -52,6 +60,8 @@ from app.models.enums import (
     ConversationState,
     DocumentStatus,
     EmbeddingIndexStatus,
+    IngestionJobStatus,
+    KnowledgeBaseRequestState,
     KnowledgeBaseStatus,
     KnowledgeBaseVisibility,
     MessageVisibility,
@@ -62,6 +72,7 @@ from app.rag.retrieval import dense_retrieve, hybrid_retrieve, lexical_retrieve
 from app.rag.types import RetrievalScope
 from app.rag.workflow import stream_conversation_response
 from app.schemas.knowledge_bases import KnowledgeBaseRequestCreate
+from fastapi.testclient import TestClient
 from sqlalchemy import create_engine, select, text
 from sqlalchemy.orm import Session, sessionmaker
 from testcontainers.postgres import PostgresContainer
@@ -317,6 +328,27 @@ def test_accessible_spaces_uses_postgresql_safe_membership_filtering(
         ]
 
 
+def test_staff_can_grant_and_revoke_restricted_space_membership(
+    handoff_session_factory: sessionmaker[Session],
+) -> None:
+    with handoff_session_factory() as session:
+        admin = _user(session, email="membership-admin@example.test", role=UserRole.ADMIN)
+        patient = _user(session, email="membership-patient@example.test", role=UserRole.PATIENT)
+        space = KnowledgeBase(
+            name="Restricted membership space",
+            visibility=KnowledgeBaseVisibility.RESTRICTED,
+            status=KnowledgeBaseStatus.PUBLISHED,
+            created_by=admin.id,
+        )
+        session.add(space)
+        session.flush()
+
+        membership = grant_membership(session, space=space, user_id=patient.id, actor=admin)
+        assert [item.id for item in accessible_spaces(session, user=patient)] == [space.id]
+        revoke_membership(session, space=space, membership=membership, actor=admin)
+        assert accessible_spaces(session, user=patient) == []
+
+
 def test_conversations_are_durable_per_patient_and_knowledge_base(
     handoff_session_factory: sessionmaker[Session],
 ) -> None:
@@ -376,6 +408,106 @@ def test_conversations_are_durable_per_patient_and_knowledge_base(
             ).knowledge_base_id
             == second_space.id
         )
+
+
+def test_revoked_space_access_blocks_patient_history_but_retains_the_record(
+    handoff_session_factory: sessionmaker[Session],
+) -> None:
+    """A durable transcript cannot become a bypass for a revoked membership."""
+
+    with handoff_session_factory() as session:
+        admin = _user(session, email="conversation-admin@example.test", role=UserRole.ADMIN)
+        patient = _user(session, email="conversation-member@example.test", role=UserRole.PATIENT)
+        space = KnowledgeBase(
+            name="Revocable education",
+            visibility=KnowledgeBaseVisibility.RESTRICTED,
+            status=KnowledgeBaseStatus.PUBLISHED,
+            created_by=admin.id,
+        )
+        session.add(space)
+        session.flush()
+        membership = grant_membership(session, space=space, user_id=patient.id, actor=admin)
+        conversation = Conversation(user_id=patient.id, knowledge_base_id=space.id)
+        session.add(conversation)
+        session.flush()
+        message = Message(
+            conversation_id=conversation.id,
+            sender_type=SenderType.ASSISTANT,
+            content="This historic answer must not be exposed after revocation.",
+        )
+        session.add(message)
+        session.commit()
+
+        def override_get_db() -> Generator[Session, None, None]:
+            database_session = handoff_session_factory()
+            try:
+                yield database_session
+            finally:
+                database_session.close()
+
+        app.dependency_overrides[get_db] = override_get_db
+        headers = {"Authorization": f"Bearer {create_access_token(user_id=patient.id)}"}
+        try:
+            with TestClient(app, raise_server_exceptions=False) as client:
+                assert (
+                    client.get(
+                        f"/api/v1/conversations/{conversation.id}", headers=headers
+                    ).status_code
+                    == 200
+                )
+                readable = client.get(
+                    f"/api/v1/conversations/{conversation.id}/messages", headers=headers
+                )
+                assert readable.status_code == 200
+                assert readable.json()["items"][0]["content"] == message.content
+
+                revoke_membership(session, space=space, membership=membership, actor=admin)
+                session.commit()
+
+                # A list can retain safe conversation metadata so the UI can explain
+                # the loss of access, but every transcript-bearing or mutating route
+                # rechecks the selected space.
+                history = client.get("/api/v1/conversations", headers=headers)
+                assert history.status_code == 200
+                assert [item["id"] for item in history.json()["items"]] == [conversation.id]
+
+                denied_responses = [
+                    client.get(f"/api/v1/conversations/{conversation.id}", headers=headers),
+                    client.get(
+                        f"/api/v1/conversations/{conversation.id}/messages", headers=headers
+                    ),
+                    client.post(
+                        f"/api/v1/conversations/{conversation.id}/messages",
+                        headers=headers,
+                        json={"content": "Can I still access the old space?"},
+                    ),
+                    client.post(
+                        f"/api/v1/conversations/{conversation.id}/stop",
+                        headers=headers,
+                        json={"assistant_message_id": "not-streaming"},
+                    ),
+                    client.post(
+                        f"/api/v1/conversations/{conversation.id}/handoff/request",
+                        headers=headers,
+                        json={},
+                    ),
+                ]
+                assert all(response.status_code == 403 for response in denied_responses)
+                assert all(message.content not in response.text for response in denied_responses)
+
+                # The conversation/message rows remain for retention and become
+                # readable again only if the administrator grants access again.
+                assert session.get(Conversation, conversation.id) is not None
+                assert session.get(Message, message.id) is not None
+                grant_membership(session, space=space, user_id=patient.id, actor=admin)
+                session.commit()
+                restored = client.get(
+                    f"/api/v1/conversations/{conversation.id}/messages", headers=headers
+                )
+                assert restored.status_code == 200
+                assert restored.json()["items"][0]["content"] == message.content
+        finally:
+            app.dependency_overrides.pop(get_db, None)
 
 
 def test_private_request_is_not_indexed_until_approved_and_ready(
@@ -453,6 +585,89 @@ def test_private_request_is_not_indexed_until_approved_and_ready(
         finalize_request_processing(session, request_id=request.id)
         assert request.state.value == "ready"
         assert created_space.status is KnowledgeBaseStatus.PUBLISHED
+
+
+def test_pending_request_files_can_be_replaced_and_failed_processing_can_retry(
+    handoff_session_factory: sessionmaker[Session], tmp_path: Path
+) -> None:
+    """Exercise the editable attachment and recovery branches of the request state machine."""
+
+    with handoff_session_factory() as session:
+        patient = _user(session, email="retry-requester@example.test", role=UserRole.PATIENT)
+        moderator = _user(session, email="retry-reviewer@example.test", role=UserRole.MODERATOR)
+        storage = DocumentStorage(tmp_path)
+        request = create_request(
+            session,
+            payload=KnowledgeBaseRequestCreate(name="Retryable personal education"),
+            requester=patient,
+        )
+        first_attachment = create_pending_review_document(
+            session,
+            upload=ValidatedUpload(
+                filename="replace-me.txt",
+                media_type="text/plain",
+                document_format=DocumentFormat.TEXT,
+                checksum="c" * 64,
+                content=b"Synthetic first attachment.",
+            ),
+            title="First attachment",
+            created_by=patient,
+            knowledge_base_request_id=request.id,
+            storage=storage,
+        )
+        with pytest.raises(ValueError, match="cannot be indexed before approval"):
+            queue_reindex(session, document=first_attachment, actor=moderator)
+        first_path = tmp_path / first_attachment.storage_path
+        remove_request_document(
+            session,
+            request=request,
+            document=first_attachment,
+            requester=patient,
+            storage=storage,
+        )
+        assert first_attachment.status is DocumentStatus.DELETED
+        assert not first_path.exists()
+
+        replacement = create_pending_review_document(
+            session,
+            upload=ValidatedUpload(
+                filename="replacement.txt",
+                media_type="text/plain",
+                document_format=DocumentFormat.TEXT,
+                checksum="d" * 64,
+                content=b"Synthetic replacement attachment for retry coverage.",
+            ),
+            title="Replacement attachment",
+            created_by=patient,
+            knowledge_base_request_id=request.id,
+            storage=storage,
+        )
+        submit_request(session, request=request, requester=patient)
+        begin_review(session, request=request, reviewer=moderator, storage=storage)
+        approve_request(
+            session,
+            request=request,
+            reviewer=moderator,
+            allow_review_agent_approval=False,
+        )
+        space = session.get(KnowledgeBase, request.knowledge_base_id)
+        assert space is not None
+        replacement.status = DocumentStatus.FAILED
+        finalize_request_processing(session, request_id=request.id)
+        assert request.state is KnowledgeBaseRequestState.PROCESSING_FAILED
+        assert space.status is KnowledgeBaseStatus.ARCHIVED
+
+        retry_request_processing(session, request=request, actor=moderator)
+        assert request.state is KnowledgeBaseRequestState.PROCESSING
+        assert space.status is KnowledgeBaseStatus.PROCESSING
+        assert replacement.status is DocumentStatus.QUEUED
+        job = session.scalar(select(IngestionJob).where(IngestionJob.document_id == replacement.id))
+        assert job is not None and job.status is IngestionJobStatus.QUEUED
+
+        replacement.status = DocumentStatus.READY
+        finalize_request_processing(session, request_id=request.id)
+        assert request.state is KnowledgeBaseRequestState.READY
+        assert space.status is KnowledgeBaseStatus.PUBLISHED
 
 
 def test_rejected_pending_attachment_is_purged_only_after_retention(

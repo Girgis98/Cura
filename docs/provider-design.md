@@ -11,8 +11,11 @@ and Infinity. Both default to `Alibaba-NLP/gte-Qwen2-1.5B-instruct`, with an
 8,192-token operating limit that administrators can configure within the
 model's supported window. Native mode is an optional `local-ml` image extra
 and loads lazily; Infinity is an internal Compose service at
-`http://infinity:7997/v1`. Neither service is published to the host by
-default. A deployment operator lists permitted local methods through
+`http://infinity:7997`. Infinity v2 uses its native root-level `GET /models`
+and `POST /embeddings` endpoints (its bodies are OpenAI embedding-schema
+aligned, but it is not a `/v1` gateway). Previously saved `/v1` Infinity URLs
+are normalized to the root for backward compatibility. Neither service is
+published to the host by default. A deployment operator lists permitted local methods through
 `CURA_LOCAL_RUNTIME_ALLOWLIST` and matching Compose profiles through
 `COMPOSE_PROFILES`; the catalog and provider adapters reject disabled local
 methods. Ollama can receive an administrator-requested model pull through its

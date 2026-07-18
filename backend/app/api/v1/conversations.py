@@ -78,6 +78,31 @@ def _not_found_or_forbidden(error: Exception) -> HTTPException:
     return HTTPException(status_code=403, detail="Conversation is not available")
 
 
+def _patient_conversation_with_current_space_access(
+    session: Session, *, conversation_id: str, current_user: User
+) -> Conversation:
+    """Return an owned conversation only while its knowledge space is still accessible.
+
+    Conversation and message rows deliberately remain durable for audit and
+    retention purposes.  They are not, however, an authorization bypass: a
+    patient who loses access to a restricted space must not recover its
+    historic answers or cited excerpts through an old conversation ID.
+    """
+
+    conversation = get_patient_conversation(
+        session,
+        conversation_id=conversation_id,
+        user_id=current_user.id,
+    )
+    ensure_space_access(
+        session,
+        knowledge_base_id=conversation.knowledge_base_id,
+        user=current_user,
+        require_published=True,
+    )
+    return conversation
+
+
 def _handoff_event_public(event: HandoffEvent) -> HandoffEventPublic:
     return HandoffEventPublic(
         id=event.id,
@@ -103,6 +128,52 @@ def _request_id(request: Request) -> str | None:
 def _trace_id(request: Request) -> str | None:
     value = getattr(request.state, "trace_id", None)
     return value if isinstance(value, str) and value else None
+
+
+def _agent_conversation_or_raise(
+    session: Session, *, conversation_id: str, current_user: User
+) -> Conversation:
+    """Allow queue inspection, but keep active human transcripts owner-scoped.
+
+    Administrators retain operational read access. An ordinary agent may inspect
+    a claimable queue item and may continue only a conversation assigned to
+    them; this prevents one representative from reading another's active
+    patient transcript through a direct URL.
+    """
+
+    conversation = get_conversation(session, conversation_id=conversation_id)
+    if current_user.role == UserRole.ADMIN:
+        return conversation
+    if conversation.state == ConversationState.HUMAN_QUEUED:
+        return conversation
+    if conversation.assigned_agent_id == current_user.id:
+        return conversation
+    raise ConversationAccessError
+
+
+def _queue_items(session: Session, conversations: list[Conversation]) -> list[QueueItemPublic]:
+    items: list[QueueItemPublic] = []
+    for conversation in conversations:
+        user = session.get(User, conversation.user_id)
+        last_message = session.scalar(
+            select(Message)
+            .where(
+                Message.conversation_id == conversation.id,
+                Message.visibility == MessageVisibility.PATIENT,
+            )
+            .order_by(desc(Message.created_at), desc(Message.id))
+            .limit(1)
+        )
+        items.append(
+            QueueItemPublic(
+                conversation=conversation_public(session, conversation),
+                user_display_name=user.display_name if user else "Patient",
+                waiting_since=conversation.updated_at,
+                last_message_preview=last_message.content[:300] if last_message else None,
+                risk_category=conversation.handoff_reason,
+            )
+        )
+    return items
 
 
 async def _sse_events(events: Any) -> Any:
@@ -175,10 +246,12 @@ def read_patient_conversation(
     session: DbSession,
 ) -> ConversationDetailResponse:
     try:
-        conversation = get_patient_conversation(
-            session, conversation_id=conversation_id, user_id=current_user.id
+        conversation = _patient_conversation_with_current_space_access(
+            session,
+            conversation_id=conversation_id,
+            current_user=current_user,
         )
-    except (ConversationNotFoundError, ConversationAccessError) as error:
+    except (ConversationAccessError, KnowledgeBaseAccessError, LookupError) as error:
         raise _not_found_or_forbidden(error) from error
     return ConversationDetailResponse(conversation=conversation_public(session, conversation))
 
@@ -192,10 +265,12 @@ def list_patient_messages(
     session: DbSession,
 ) -> ConversationMessagesResponse:
     try:
-        conversation = get_patient_conversation(
-            session, conversation_id=conversation_id, user_id=current_user.id
+        conversation = _patient_conversation_with_current_space_access(
+            session,
+            conversation_id=conversation_id,
+            current_user=current_user,
         )
-    except (ConversationNotFoundError, ConversationAccessError) as error:
+    except (ConversationAccessError, KnowledgeBaseAccessError, LookupError) as error:
         raise _not_found_or_forbidden(error) from error
     rows, next_cursor = visible_messages(session, conversation=conversation, include_internal=False)
     return ConversationMessagesResponse(
@@ -214,21 +289,12 @@ async def create_patient_message_stream(
     session: DbSession,
 ) -> EventSourceResponse:
     try:
-        conversation = get_patient_conversation(
-            session, conversation_id=conversation_id, user_id=current_user.id
-        )
-        ensure_space_access(
+        conversation = _patient_conversation_with_current_space_access(
             session,
-            knowledge_base_id=conversation.knowledge_base_id,
-            user=current_user,
-            require_published=True,
+            conversation_id=conversation_id,
+            current_user=current_user,
         )
-    except (
-        ConversationNotFoundError,
-        ConversationAccessError,
-        KnowledgeBaseAccessError,
-        LookupError,
-    ) as error:
+    except (ConversationAccessError, KnowledgeBaseAccessError, LookupError) as error:
         raise _not_found_or_forbidden(error) from error
     events = stream_conversation_response(
         session,
@@ -252,8 +318,12 @@ def stop_patient_generation(
     session: DbSession,
 ) -> StopGenerationResponse:
     try:
-        get_patient_conversation(session, conversation_id=conversation_id, user_id=current_user.id)
-    except (ConversationNotFoundError, ConversationAccessError) as error:
+        _patient_conversation_with_current_space_access(
+            session,
+            conversation_id=conversation_id,
+            current_user=current_user,
+        )
+    except (ConversationAccessError, KnowledgeBaseAccessError, LookupError) as error:
         raise _not_found_or_forbidden(error) from error
     if not active_stream_stop(
         session, conversation_id=conversation_id, message_id=payload.assistant_message_id
@@ -272,8 +342,10 @@ def request_patient_handoff(
     session: DbSession,
 ) -> HandoffResponse:
     try:
-        conversation = get_patient_conversation(
-            session, conversation_id=conversation_id, user_id=current_user.id
+        conversation = _patient_conversation_with_current_space_access(
+            session,
+            conversation_id=conversation_id,
+            current_user=current_user,
         )
         event = request_handoff(
             session,
@@ -283,7 +355,7 @@ def request_patient_handoff(
             request_id=_request_id(request),
             trace_id=_trace_id(request),
         )
-    except (ConversationNotFoundError, ConversationAccessError) as error:
+    except (ConversationAccessError, KnowledgeBaseAccessError, LookupError) as error:
         raise _not_found_or_forbidden(error) from error
     except HandoffTransitionError as error:
         raise HTTPException(status_code=409, detail=str(error)) from error
@@ -305,28 +377,22 @@ def read_agent_queue(current_user: AgentOrAdmin, session: DbSession) -> AgentQue
             .order_by(Conversation.updated_at.asc(), Conversation.id.asc())
         )
     )
-    items: list[QueueItemPublic] = []
-    for conversation in conversations:
-        user = session.get(User, conversation.user_id)
-        last_message = session.scalar(
-            select(Message)
-            .where(
-                Message.conversation_id == conversation.id,
-                Message.visibility == MessageVisibility.PATIENT,
-            )
-            .order_by(desc(Message.created_at), desc(Message.id))
-            .limit(1)
-        )
-        items.append(
-            QueueItemPublic(
-                conversation=conversation_public(session, conversation),
-                user_display_name=user.display_name if user else "Patient",
-                waiting_since=conversation.updated_at,
-                last_message_preview=last_message.content[:300] if last_message else None,
-                risk_category=conversation.handoff_reason,
-            )
-        )
-    return AgentQueueResponse(items=items)
+    return AgentQueueResponse(items=_queue_items(session, conversations))
+
+
+@router.get("/agent/active", response_model=AgentQueueResponse)
+def read_active_agent_conversations(
+    current_user: AgentOrAdmin, session: DbSession
+) -> AgentQueueResponse:
+    statement = select(Conversation).where(
+        Conversation.state == ConversationState.HUMAN_ACTIVE,
+    )
+    if current_user.role != UserRole.ADMIN:
+        statement = statement.where(Conversation.assigned_agent_id == current_user.id)
+    conversations = list(
+        session.scalars(statement.order_by(Conversation.updated_at.desc(), Conversation.id.desc()))
+    )
+    return AgentQueueResponse(items=_queue_items(session, conversations))
 
 
 @router.get("/agent/conversations/{conversation_id}", response_model=ConversationDetailResponse)
@@ -335,11 +401,12 @@ def read_agent_conversation(
     current_user: AgentOrAdmin,
     session: DbSession,
 ) -> ConversationDetailResponse:
-    del current_user
     try:
-        conversation = get_conversation(session, conversation_id=conversation_id)
-    except ConversationNotFoundError as error:
-        raise HTTPException(status_code=404, detail="Conversation not found") from error
+        conversation = _agent_conversation_or_raise(
+            session, conversation_id=conversation_id, current_user=current_user
+        )
+    except (ConversationNotFoundError, ConversationAccessError) as error:
+        raise _not_found_or_forbidden(error) from error
     return ConversationDetailResponse(conversation=conversation_public(session, conversation))
 
 
@@ -351,11 +418,12 @@ def list_agent_messages(
     current_user: AgentOrAdmin,
     session: DbSession,
 ) -> ConversationMessagesResponse:
-    del current_user
     try:
-        conversation = get_conversation(session, conversation_id=conversation_id)
-    except ConversationNotFoundError as error:
-        raise HTTPException(status_code=404, detail="Conversation not found") from error
+        conversation = _agent_conversation_or_raise(
+            session, conversation_id=conversation_id, current_user=current_user
+        )
+    except (ConversationNotFoundError, ConversationAccessError) as error:
+        raise _not_found_or_forbidden(error) from error
     rows, next_cursor = visible_messages(session, conversation=conversation, include_internal=True)
     return ConversationMessagesResponse(
         conversation=conversation_public(session, conversation),
@@ -404,7 +472,9 @@ def _agent_message_response(
     session: Session,
 ) -> MessagePublic:
     try:
-        conversation = get_conversation(session, conversation_id=conversation_id)
+        conversation = _agent_conversation_or_raise(
+            session, conversation_id=conversation_id, current_user=current_user
+        )
         message = create_agent_message(
             session,
             conversation=conversation,
@@ -412,8 +482,8 @@ def _agent_message_response(
             content=content,
             internal=internal,
         )
-    except ConversationNotFoundError as error:
-        raise HTTPException(status_code=404, detail="Conversation not found") from error
+    except (ConversationNotFoundError, ConversationAccessError) as error:
+        raise _not_found_or_forbidden(error) from error
     except HandoffTransitionError as error:
         raise HTTPException(status_code=409, detail=str(error)) from error
     session.commit()
@@ -464,7 +534,9 @@ def return_agent_conversation_to_ai(
     session: DbSession,
 ) -> ConversationWithEventResponse:
     try:
-        conversation = get_conversation(session, conversation_id=conversation_id)
+        conversation = _agent_conversation_or_raise(
+            session, conversation_id=conversation_id, current_user=current_user
+        )
         conversation, event = return_to_ai(
             session,
             conversation=conversation,
@@ -473,8 +545,8 @@ def return_agent_conversation_to_ai(
             request_id=_request_id(request),
             trace_id=_trace_id(request),
         )
-    except ConversationNotFoundError as error:
-        raise HTTPException(status_code=404, detail="Conversation not found") from error
+    except (ConversationNotFoundError, ConversationAccessError) as error:
+        raise _not_found_or_forbidden(error) from error
     except (HandoffConflictError, HandoffTransitionError) as error:
         raise HTTPException(status_code=409, detail=str(error)) from error
     session.commit()
@@ -495,7 +567,9 @@ def close_agent_conversation(
     session: DbSession,
 ) -> ConversationWithEventResponse:
     try:
-        conversation = get_conversation(session, conversation_id=conversation_id)
+        conversation = _agent_conversation_or_raise(
+            session, conversation_id=conversation_id, current_user=current_user
+        )
         conversation, event = close_conversation(
             session,
             conversation=conversation,
@@ -504,8 +578,8 @@ def close_agent_conversation(
             request_id=_request_id(request),
             trace_id=_trace_id(request),
         )
-    except ConversationNotFoundError as error:
-        raise HTTPException(status_code=404, detail="Conversation not found") from error
+    except (ConversationNotFoundError, ConversationAccessError) as error:
+        raise _not_found_or_forbidden(error) from error
     except (HandoffConflictError, HandoffTransitionError) as error:
         raise HTTPException(status_code=409, detail=str(error)) from error
     stream_registry.cancel_conversation(conversation_id)

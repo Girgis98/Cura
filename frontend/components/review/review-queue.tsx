@@ -1,7 +1,7 @@
 "use client";
 
 import { FormEvent, useCallback, useEffect, useState } from "react";
-import { Check, FileSearch, RefreshCw, X } from "lucide-react";
+import { Check, FileSearch, RefreshCw, RotateCcw, X } from "lucide-react";
 
 import { useAuth } from "@/components/auth-provider";
 import { Button } from "@/components/ui/button";
@@ -52,6 +52,7 @@ export function ReviewQueue() {
   const [selected, setSelected] = useState<KnowledgeBaseRequestDetail | null>(null);
   const [preview, setPreview] = useState<PendingRequestDocumentPreview | null>(null);
   const [canApprove, setCanApprove] = useState(false);
+  const [canRetryProcessing, setCanRetryProcessing] = useState(false);
   const [reason, setReason] = useState("");
   const [working, setWorking] = useState<string | null>(null);
   const [error, setError] = useState<string | null>(null);
@@ -70,6 +71,7 @@ export function ReviewQueue() {
       { accessToken }
     );
     setCanApprove(response.can_approve);
+    setCanRetryProcessing(response.can_retry_processing);
   }, [accessToken]);
 
   useEffect(() => {
@@ -151,6 +153,24 @@ export function ReviewQueue() {
       await loadQueue();
     } catch (requestError) {
       setError(isApiError(requestError) ? requestError.message : "Unable to record the review decision.");
+    } finally {
+      setWorking(null);
+    }
+  }
+
+  async function retryProcessing() {
+    if (!accessToken || !selected) return;
+    setWorking("retry-processing");
+    setError(null);
+    try {
+      const response = await apiRequest<KnowledgeBaseRequestResponse>(
+        `/knowledge-base-requests/${selected.id}/retry-processing`,
+        { method: "POST", accessToken }
+      );
+      setSelected(response.request);
+      await loadQueue();
+    } catch (requestError) {
+      setError(isApiError(requestError) ? requestError.message : "Unable to retry processing.");
     } finally {
       setWorking(null);
     }
@@ -253,6 +273,24 @@ export function ReviewQueue() {
                 )}
                 <form className="space-y-3 rounded-lg border border-line/20 p-4" onSubmit={(event) => void decide("request-changes", event)}><label className="block text-sm font-semibold">Feedback or rejection reason</label><Textarea value={reason} onChange={(event) => setReason(event.target.value)} required maxLength={2000} /><div className="flex gap-2"><Button type="submit" variant="secondary" disabled={working !== null || !reason.trim()}>Request changes</Button><Button type="button" variant="ghost" onClick={() => void decide("reject")} disabled={working !== null || !reason.trim()}><X className="mr-1 h-3.5 w-3.5" aria-hidden="true" />Reject</Button></div></form>
               </> : null}
+              {selected.state === "processing_failed" ? (
+                canRetryProcessing ? (
+                  <section className="rounded-lg border border-[rgb(var(--danger-fg))]/20 bg-[rgb(var(--danger-bg))]/30 p-4">
+                    <h3 className="text-sm font-semibold text-ink">Processing failed</h3>
+                    <p className="mt-1 text-sm text-ink-muted">
+                      Review the document failure above before retrying. Retrying requeues only failed approved files and keeps the request unavailable to patients until all files are ready.
+                    </p>
+                    <Button className="mt-3" onClick={() => void retryProcessing()} disabled={working !== null}>
+                      <RotateCcw className="mr-2 h-4 w-4" aria-hidden="true" />
+                      {working === "retry-processing" ? "Retrying…" : "Retry processing"}
+                    </Button>
+                  </section>
+                ) : (
+                  <p className="rounded-lg border border-line/20 bg-mist px-3 py-2 text-sm text-ink-muted">
+                    Processing failed. An administrator or moderator must investigate and retry the approved files.
+                  </p>
+                )
+              ) : null}
               <section><h3 className="text-sm font-semibold">Review history</h3><ol className="mt-2 space-y-2">{selected.events.map((item) => <li key={item.id} className="text-xs text-ink-muted"><span className="font-medium">{item.actor_type}</span> → {item.new_state.replaceAll("_", " ")} · {formatDateTime(item.created_at)}{item.reason ? ` · ${item.reason}` : ""}</li>)}</ol></section>
             </> : <p className="text-sm text-ink-muted">Choose a submission to inspect its metadata, validation results, and state history.</p>}
           </CardContent>

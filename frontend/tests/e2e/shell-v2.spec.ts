@@ -126,6 +126,14 @@ async function installApiMocks(page: Page, role: TestRole) {
       return;
     }
 
+    if (pathname.endsWith("/agent/active")) {
+      await route.fulfill({
+        contentType: "application/json",
+        body: JSON.stringify({ items: [], next_cursor: null })
+      });
+      return;
+    }
+
     if (pathname.endsWith("/knowledge-base-requests/mine")) {
       await route.fulfill({
         contentType: "application/json",

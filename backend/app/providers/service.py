@@ -40,6 +40,7 @@ from app.observability.metrics import (
 )
 from app.providers.adapters import (
     GeminiAdapter,
+    InfinityAdapter,
     NativeHuggingFaceEmbeddingAdapter,
     OllamaAdapter,
     OpenAICompatibleAdapter,
@@ -112,7 +113,7 @@ _DEFAULT_BASE_URLS: dict[ProviderType, str] = {
     ProviderType.GEMINI: "https://generativelanguage.googleapis.com/v1beta",
     ProviderType.OLLAMA: "http://ollama:11434",
     ProviderType.VLLM: "http://vllm-chat:8000/v1",
-    ProviderType.INFINITY: "http://infinity:7997/v1",
+    ProviderType.INFINITY: "http://infinity:7997",
 }
 
 _SECRET_CONNECTION_FIELDS = frozenset({"api_key", "api_token", "bearer_token"})
@@ -423,7 +424,7 @@ def create_connection(
     return connection
 
 
-def _local_openai_policy(settings: Settings, *, ports: frozenset[int]) -> EndpointPolicy:
+def _local_runtime_policy(settings: Settings, *, ports: frozenset[int]) -> EndpointPolicy:
     return EndpointPolicy(
         allowed_https_ports=frozenset({443}),
         allowed_http_hosts=settings.parsed_provider_internal_hosts,
@@ -462,13 +463,13 @@ def adapter_for_connection(
         return OpenAICompatibleAdapter(
             base_url=connection.base_url,
             api_key=credential,
-            endpoint_policy=_local_openai_policy(active_settings, ports=frozenset({8000})),
+            endpoint_policy=_local_runtime_policy(active_settings, ports=frozenset({8000})),
         )
     if provider_type is ProviderType.INFINITY:
-        return OpenAICompatibleAdapter(
+        return InfinityAdapter(
             base_url=connection.base_url,
             api_key=credential,
-            endpoint_policy=_local_openai_policy(active_settings, ports=frozenset({7997})),
+            endpoint_policy=_local_runtime_policy(active_settings, ports=frozenset({7997})),
         )
     extra_headers = None
     if provider_type is ProviderType.OPENROUTER:

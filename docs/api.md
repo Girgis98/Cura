@@ -10,11 +10,13 @@ All API routes below are rooted at `/api/v1` and require a bearer token unless n
 | --- | --- | --- |
 | Authentication | anonymous | `POST /auth/login`, `GET /auth/me` |
 | Patient conversations | patient | `GET/POST /conversations` (POST requires `knowledge_base_id`), `GET /conversations/{id}`, `GET /conversations/{id}/messages`, `POST /conversations/{id}/messages`, `POST /conversations/{id}/stop` |
-| Handoff | patient/agent/admin | `POST /conversations/{id}/handoff/request`, `GET /agent/queue`, agent claim/reply/note/return/close routes |
-| Staff spaces | admin/moderator | `GET/POST/PATCH /knowledge-bases`, publish/archive/membership routes, `POST /documents`, document management, and `POST /retrieval/test` |
-| Patient KB requests | patient | `GET /knowledge-bases`, `GET /knowledge-base-requests/mine`, create/patch request, attach pending files, and submit |
-| Request review | admin/moderator/review agent | review queue/detail, bounded parsed pending-file preview, validate/start-review, request-changes/reject; `GET /knowledge-base-requests/review-capabilities` exposes whether approval is available, while the server still enforces the policy on approve |
+| Handoff | patient/agent/admin | `POST /conversations/{id}/handoff/request`, `GET /agent/queue`, `GET /agent/active`, and scoped agent claim/reply/note/return/close routes |
+| Staff spaces | admin/moderator | `GET/POST/PATCH /knowledge-bases`, publish/archive routes, `GET/POST /knowledge-bases/{id}/memberships`, `DELETE /knowledge-bases/{id}/memberships/{membership_id}`, `POST /documents`, document management, and `POST /retrieval/test` |
+| Patient KB requests | patient | `GET /knowledge-bases`, `GET /knowledge-base-requests/mine`, request detail/create/patch, attach or delete pending files, and submit |
+| Request review | admin/moderator/review agent | review queue/detail, bounded parsed pending-file preview, validate/start-review, request-changes/reject; `GET /knowledge-base-requests/review-capabilities` exposes approval/retry policy, `POST /knowledge-base-requests/{id}/retry-processing` is staff-only, while the server still enforces every policy |
 | Provider setup | administrator | catalog, connection test/discovery/CRUD, model profiles, embedding-index rebuild/activation, runtime configuration validation/activation/history/rollback |
+| User administration | administrator | `GET /users`, confirmation-gated `PATCH /users/{id}` for another user's fixed role/status; disabling takes effect on the target's next request |
+| Audit history | administrator | `GET /audit-events` with safe resource-type/resource-ID filters; persisted metadata is redacted before return |
 | Operations | anonymous | `GET /health/live`, `GET /health/ready`, `GET /metrics` |
 
 ## Streamed chat

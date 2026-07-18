@@ -19,7 +19,7 @@ from app.ingestion.service import (
 from app.ingestion.storage import DocumentStorage, UploadValidationError, validate_upload
 from app.knowledge_bases.service import KnowledgeBaseAccessError, ensure_space_access
 from app.models.domain import Document, DocumentChunk
-from app.models.enums import DocumentStatus
+from app.models.enums import DocumentStatus, KnowledgeBaseStatus
 from app.models.user import User, UserRole
 from app.schemas.documents import (
     DocumentChunkPreview,
@@ -78,12 +78,14 @@ async def upload_document(
     content = await file.read(settings.max_upload_bytes + 1)
     await file.close()
     try:
-        ensure_space_access(
+        space = ensure_space_access(
             session,
             knowledge_base_id=knowledge_base_id,
             user=current_user,
             require_published=False,
         )
+        if space.status == KnowledgeBaseStatus.ARCHIVED:
+            raise ValueError("Archived knowledge bases cannot accept new documents")
         upload = validate_upload(
             filename=file.filename,
             declared_media_type=file.content_type,
@@ -110,6 +112,9 @@ async def upload_document(
     except UploadValidationError as error:
         session.rollback()
         raise HTTPException(status_code=422, detail=str(error)) from error
+    except ValueError as error:
+        session.rollback()
+        raise HTTPException(status_code=409, detail=str(error)) from error
     except (KnowledgeBaseAccessError, LookupError) as error:
         session.rollback()
         raise HTTPException(status_code=403, detail="Knowledge base is not available") from error

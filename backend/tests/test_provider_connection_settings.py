@@ -1,16 +1,21 @@
 from __future__ import annotations
 
+import ipaddress
+from types import SimpleNamespace
 from typing import cast
 
 import pytest
 from app.api.v1.providers import provider_catalog
 from app.core.config import Settings
+from app.providers.adapters import InfinityAdapter
 from app.providers.registry import DEFAULT_PROVIDER_REGISTRY
 from app.providers.service import (
     ProviderConfigurationError,
+    adapter_for_connection,
     assert_local_provider_enabled,
     normalize_connection_settings,
 )
+from app.security.ssrf import ValidatedEndpoint
 
 
 def test_catalog_connection_settings_persist_non_secret_provider_fields() -> None:
@@ -81,3 +86,35 @@ def test_provider_catalog_hides_local_runtimes_disabled_by_deployment(
     assert "infinity" not in provider_types
     assert "vllm" not in provider_types
     assert "hugging_face_local" not in provider_types
+
+
+def test_infinity_connection_uses_the_native_v2_adapter_and_upgrades_legacy_url(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    seen_urls: list[str] = []
+    endpoint = ValidatedEndpoint(
+        url="http://infinity:7997/",
+        scheme="http",
+        host="infinity",
+        port=7997,
+        resolved_addresses=(ipaddress.ip_address("172.19.0.5"),),
+    )
+
+    def validate(url: str, **_kwargs: object) -> ValidatedEndpoint:
+        seen_urls.append(url)
+        return endpoint
+
+    monkeypatch.setattr("app.providers.adapters.validate_endpoint_url", validate)
+    connection = SimpleNamespace(
+        provider_type="infinity",
+        base_url="http://infinity:7997/v1",
+        credential_ciphertext=None,
+    )
+
+    adapter = adapter_for_connection(
+        connection,
+        settings=Settings(local_runtime_allowlist="infinity"),
+    )
+
+    assert isinstance(adapter, InfinityAdapter)
+    assert seen_urls == ["http://infinity:7997/"]

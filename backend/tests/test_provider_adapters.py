@@ -6,6 +6,7 @@ import json
 import pytest
 import respx
 from app.providers.adapters import (
+    InfinityAdapter,
     NativeHuggingFaceEmbeddingAdapter,
     OllamaAdapter,
     OpenAICompatibleAdapter,
@@ -37,6 +38,20 @@ def validated_endpoint(monkeypatch: pytest.MonkeyPatch) -> None:
     )
 
 
+@pytest.fixture()
+def infinity_endpoint(monkeypatch: pytest.MonkeyPatch) -> None:
+    endpoint = ValidatedEndpoint(
+        url="https://infinity.test/",
+        scheme="https",
+        host="infinity.test",
+        port=443,
+        resolved_addresses=(ipaddress.ip_address("93.184.216.34"),),
+    )
+    monkeypatch.setattr(
+        "app.providers.adapters.validate_endpoint_url", lambda *_args, **_kwargs: endpoint
+    )
+
+
 @pytest.mark.asyncio()
 @respx.mock
 async def test_openai_compatible_adapter_discovers_models_without_exposing_key(
@@ -52,6 +67,125 @@ async def test_openai_compatible_adapter_discovers_models_without_exposing_key(
     assert route.called
     assert models[0].model_id == "chat-model"
     assert models[0].display_name == "Chat model"
+
+
+@pytest.mark.asyncio()
+@respx.mock
+async def test_infinity_v2_discovers_embedding_models_at_the_native_api_root(
+    infinity_endpoint: None,
+) -> None:
+    route = respx.get("https://infinity.test/models").mock(
+        return_value=Response(
+            200,
+            json={
+                "object": "list",
+                "data": [
+                    {
+                        "id": "Alibaba-NLP/gte-Qwen2-1.5B-instruct",
+                        "object": "model",
+                        "owned_by": "infinity",
+                        "backend": "torch",
+                        "capabilities": ["embed"],
+                    },
+                    {
+                        "id": "BAAI/bge-reranker-v2-m3",
+                        "capabilities": ["rerank"],
+                    },
+                ],
+            },
+        )
+    )
+    adapter = InfinityAdapter(base_url="https://infinity.test", api_key="secret-value")
+
+    models = await adapter.discover_models()
+
+    assert route.called
+    assert [model.model_id for model in models] == ["Alibaba-NLP/gte-Qwen2-1.5B-instruct"]
+    assert models[0].capabilities.embeddings is True
+    assert models[0].metadata == {
+        "object": "model",
+        "owned_by": "infinity",
+        "backend": "torch",
+    }
+    assert route.calls[0].request.headers["authorization"] == "Bearer secret-value"
+
+
+@pytest.mark.asyncio()
+@respx.mock
+async def test_infinity_v2_embedding_response_is_index_ordered_and_uses_float_format(
+    infinity_endpoint: None,
+) -> None:
+    route = respx.post("https://infinity.test/embeddings").mock(
+        return_value=Response(
+            200,
+            json={
+                "object": "list",
+                "data": [
+                    {"object": "embedding", "index": 1, "embedding": [0.3, 0.4]},
+                    {"object": "embedding", "index": 0, "embedding": [0.1, 0.2]},
+                ],
+            },
+        )
+    )
+    adapter = InfinityAdapter(base_url="https://infinity.test", api_key=None)
+
+    vectors = await adapter.embed(
+        model_id="Alibaba-NLP/gte-Qwen2-1.5B-instruct",
+        texts=["first", "second"],
+        settings=EmbeddingSettings(),
+    )
+
+    assert route.called
+    assert vectors == [[0.1, 0.2], [0.3, 0.4]]
+    assert json.loads(route.calls[0].request.content) == {
+        "model": "Alibaba-NLP/gte-Qwen2-1.5B-instruct",
+        "input": ["first", "second"],
+        "encoding_format": "float",
+    }
+
+
+@pytest.mark.asyncio()
+@respx.mock
+async def test_infinity_v2_validation_probes_embeddings_and_records_dimensions(
+    infinity_endpoint: None,
+) -> None:
+    respx.post("https://infinity.test/embeddings").mock(
+        return_value=Response(
+            200,
+            json={"data": [{"object": "embedding", "index": 0, "embedding": [0.1, 0.2]}]},
+        )
+    )
+    adapter = InfinityAdapter(base_url="https://infinity.test", api_key=None)
+
+    capabilities = await adapter.validate_model("Alibaba-NLP/gte-Qwen2-1.5B-instruct")
+
+    assert capabilities.embeddings is True
+    assert capabilities.embedding_dimensions == 2
+    assert capabilities.capability_source.value == "runtime_probe"
+
+
+def test_infinity_v2_adapter_upgrades_a_saved_legacy_v1_base_url(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    seen_urls: list[str] = []
+    endpoint = ValidatedEndpoint(
+        url="https://infinity.test/",
+        scheme="https",
+        host="infinity.test",
+        port=443,
+        resolved_addresses=(ipaddress.ip_address("93.184.216.34"),),
+    )
+
+    def validate(url: str, **_kwargs: object) -> ValidatedEndpoint:
+        seen_urls.append(url)
+        return endpoint
+
+    monkeypatch.setattr("app.providers.adapters.validate_endpoint_url", validate)
+
+    adapter = InfinityAdapter(base_url="https://infinity.test/v1/", api_key=None)
+
+    assert seen_urls == ["https://infinity.test/"]
+    assert adapter._url("models") == "https://infinity.test/models"
 
 
 @pytest.mark.asyncio()

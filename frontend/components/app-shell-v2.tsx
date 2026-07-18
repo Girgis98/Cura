@@ -12,6 +12,7 @@ import {
   Menu,
   MessageSquare,
   Settings2,
+  ShieldCheck,
   Users,
   X
 } from "lucide-react";
@@ -87,6 +88,22 @@ const navigation: NavItem[] = [
     group: "staff"
   },
   {
+    href: "/admin/users",
+    label: "Users & roles",
+    shortLabel: "Users",
+    roles: ["admin"],
+    icon: Users,
+    group: "staff"
+  },
+  {
+    href: "/admin/audit",
+    label: "Audit logs",
+    shortLabel: "Audit",
+    roles: ["admin"],
+    icon: ShieldCheck,
+    group: "staff"
+  },
+  {
     href: "/admin/setup/providers",
     label: "AI setup",
     roles: ["admin"],
@@ -128,6 +145,8 @@ function crumbForPath(pathname: string, role: UserRole | undefined): string {
   if (pathname.startsWith("/agent")) return "Escalations";
   if (pathname.startsWith("/review")) return "Review queue";
   if (pathname.startsWith("/admin/setup/providers")) return "AI setup";
+  if (pathname.startsWith("/admin/users")) return "Users and roles";
+  if (pathname.startsWith("/admin/audit")) return "Audit history";
   if (pathname.startsWith("/admin/knowledge-base")) return "Knowledge";
   if (pathname.startsWith("/admin")) return "Overview";
   return role === "patient" ? "Care space" : "Operations";

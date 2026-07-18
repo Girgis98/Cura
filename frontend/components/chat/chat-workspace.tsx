@@ -2,6 +2,7 @@
 
 import { FormEvent, useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { AlertTriangle, Copy, MessageCircleMore, Send, Square, ThumbsDown, ThumbsUp } from "lucide-react";
+import { useSearchParams } from "next/navigation";
 
 import { useAuth } from "@/components/auth-provider";
 import { Button } from "@/components/ui/button";
@@ -405,6 +406,7 @@ function MessageBubble({
 
 export function ChatWorkspace() {
   const { session, signOut } = useAuth();
+  const searchParams = useSearchParams();
   const [conversation, setConversation] = useState<Conversation | null>(null);
   const [conversations, setConversations] = useState<Conversation[]>([]);
   const [spaces, setSpaces] = useState<KnowledgeBase[]>([]);
@@ -412,6 +414,7 @@ export function ChatWorkspace() {
   const [messages, setMessages] = useState<ConversationMessage[]>([]);
   const [draft, setDraft] = useState("");
   const [error, setError] = useState<string | null>(null);
+  const [unavailableKnowledgeBaseMessage, setUnavailableKnowledgeBaseMessage] = useState<string | null>(null);
   const [serviceStatus, setServiceStatus] = useState<"checking" | "available" | "unavailable">(
     "checking"
   );
@@ -422,6 +425,7 @@ export function ChatWorkspace() {
   const abortControllerRef = useRef<AbortController | null>(null);
 
   const accessToken = session?.accessToken;
+  const requestedConversationId = searchParams.get("conversation");
   const selectedKnowledgeBase = spaces.find((space) => space.id === selectedKnowledgeBaseId) ?? null;
   const isReadOnly = conversation?.state === "CLOSED";
   const banner = conversation ? handoffBanner(conversation.state) : null;
@@ -500,13 +504,60 @@ export function ChatWorkspace() {
       apiRequest<KnowledgeBaseListResponse>("/knowledge-bases", { accessToken }),
       apiRequest<ConversationListResponse>("/conversations", { accessToken })
     ])
-      .then(([spaceResponse, conversationResponse]) => {
+      .then(async ([spaceResponse, conversationResponse]) => {
         if (!active) return;
         setSpaces(spaceResponse.items);
         setConversations(conversationResponse.items);
         const savedId = window.sessionStorage.getItem("cura.selectedKnowledgeBaseId");
         if (savedId && spaceResponse.items.some((space) => space.id === savedId)) {
           setSelectedKnowledgeBaseId(savedId);
+          setUnavailableKnowledgeBaseMessage(null);
+        } else if (savedId) {
+          window.sessionStorage.removeItem("cura.selectedKnowledgeBaseId");
+          setUnavailableKnowledgeBaseMessage(
+            "The knowledge space you previously selected is no longer available. Choose an approved space to begin a new conversation."
+          );
+        }
+        if (requestedConversationId) {
+          const requestedConversation = conversationResponse.items.find(
+            (item) => item.id === requestedConversationId
+          );
+          if (!requestedConversation) {
+            setUnavailableKnowledgeBaseMessage(
+              "That conversation is unavailable. Choose an approved knowledge space to start a new one."
+            );
+            return;
+          }
+          setConversation(requestedConversation);
+          setSelectedKnowledgeBaseId(requestedConversation.knowledge_base_id);
+          window.sessionStorage.setItem(
+            "cura.selectedKnowledgeBaseId",
+            requestedConversation.knowledge_base_id
+          );
+          if (!spaceResponse.items.some((space) => space.id === requestedConversation.knowledge_base_id)) {
+            setUnavailableKnowledgeBaseMessage(
+              "This historical conversation uses a knowledge space that is no longer available, so its transcript cannot be opened. Choose another approved space for a new conversation."
+            );
+            return;
+          }
+          try {
+            const messageResponse = await apiRequest<ConversationMessagesResponse>(
+              `/conversations/${requestedConversation.id}/messages`,
+              { accessToken }
+            );
+            if (active) {
+              setConversation(messageResponse.conversation);
+              setMessages((current) => mergeMessages(current, messageResponse.items));
+            }
+          } catch (requestError) {
+            if (active) {
+              setError(
+                isApiError(requestError)
+                  ? requestError.message
+                  : "Unable to load that conversation."
+              );
+            }
+          }
         }
       })
       .catch((requestError: unknown) => {
@@ -517,7 +568,7 @@ export function ChatWorkspace() {
     return () => {
       active = false;
     };
-  }, [accessToken]);
+  }, [accessToken, requestedConversationId]);
 
   useEffect(() => {
     if (!conversation || !accessToken || !handoffStates.has(conversation.state)) {
@@ -564,9 +615,19 @@ export function ChatWorkspace() {
   async function selectConversation(item: Conversation) {
     setConversation(item);
     setSelectedKnowledgeBaseId(item.knowledge_base_id);
+    window.sessionStorage.setItem("cura.selectedKnowledgeBaseId", item.knowledge_base_id);
+    const currentSpaceIsAvailable = spaces.some((space) => space.id === item.knowledge_base_id);
+    setUnavailableKnowledgeBaseMessage(
+      currentSpaceIsAvailable
+        ? null
+        : "This historical conversation uses a knowledge space that is no longer available, so its transcript cannot be opened. Choose another approved space for a new conversation."
+    );
     setMessages([]);
     setLatestSafety(null);
     setError(null);
+    if (!currentSpaceIsAvailable) {
+      return;
+    }
     try {
       await loadMessages(item.id);
     } catch (requestError) {
@@ -580,6 +641,7 @@ export function ChatWorkspace() {
     setConversation(null);
     setMessages([]);
     setLatestSafety(null);
+    setUnavailableKnowledgeBaseMessage(null);
   }
 
   function startNewConversation() {
@@ -901,6 +963,11 @@ export function ChatWorkspace() {
               New conversation
             </Button>
           </div>
+          {selectedKnowledgeBase ? (
+            <p className="text-xs text-ink-muted">
+              Active space: <span className="font-semibold text-ink">{selectedKnowledgeBase.name}</span> · {selectedKnowledgeBase.visibility === "private" ? "private to you" : selectedKnowledgeBase.visibility === "restricted" ? "shared with authorized members" : "shared public education"}
+            </p>
+          ) : null}
         </header>
 
         {banner ? (
@@ -934,6 +1001,11 @@ export function ChatWorkspace() {
           <p role="alert" className="cura-alert-danger shrink-0 border-b px-4 py-3 text-sm sm:px-5">
             {error}
           </p>
+        ) : null}
+        {unavailableKnowledgeBaseMessage ? (
+          <div className="cura-alert-warning shrink-0 border-b px-4 py-3 text-sm sm:px-5" role="status">
+            {unavailableKnowledgeBaseMessage}
+          </div>
         ) : null}
 
         <div className="min-h-0 flex-1 space-y-4 overflow-y-auto px-4 py-4 sm:px-5">

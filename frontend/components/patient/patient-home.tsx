@@ -101,7 +101,7 @@ export function PatientHome() {
               return (
                 <Link
                   key={conversation.id}
-                  href="/chat"
+                  href={`/chat?conversation=${encodeURIComponent(conversation.id)}`}
                   className="flex items-center justify-between gap-3 rounded-xl border border-line px-3 py-3 text-sm transition hover:border-teal/30 hover:bg-teal-soft/40"
                   onClick={() => {
                     window.sessionStorage.setItem(

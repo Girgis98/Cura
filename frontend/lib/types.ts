@@ -325,6 +325,19 @@ export interface KnowledgeBaseListResponse {
   items: KnowledgeBase[];
 }
 
+export interface KnowledgeBaseMembership {
+  id: string;
+  user_id: string;
+  email: string;
+  display_name: string;
+  created_by: string | null;
+  created_at: IsoDateTime;
+}
+
+export interface KnowledgeBaseMembershipListResponse {
+  items: KnowledgeBaseMembership[];
+}
+
 export interface PendingRequestDocument {
   id: string;
   title: string;
@@ -386,6 +399,31 @@ export interface KnowledgeBaseRequestListResponse {
 
 export interface KnowledgeBaseReviewCapabilities {
   can_approve: boolean;
+  can_retry_processing: boolean;
+}
+
+export interface AuditEvent {
+  id: string;
+  actor_id: string | null;
+  action: string;
+  resource_type: string;
+  resource_id: string | null;
+  request_id: string | null;
+  trace_id: string | null;
+  metadata: Record<string, unknown>;
+  created_at: IsoDateTime;
+}
+
+export interface AuditEventListResponse {
+  items: AuditEvent[];
+}
+
+export interface UserListResponse {
+  items: PublicUser[];
+}
+
+export interface UserResponse {
+  user: PublicUser;
 }
 
 export type DeploymentMode = "local" | "cloud" | "hybrid";

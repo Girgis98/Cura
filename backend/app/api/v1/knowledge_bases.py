@@ -37,6 +37,7 @@ from app.knowledge_bases.service import (
     remove_request_document,
     request_changes,
     retry_request_processing,
+    revoke_membership,
     submit_request,
     update_request,
     update_space,
@@ -44,6 +45,7 @@ from app.knowledge_bases.service import (
 from app.models.domain import (
     Document,
     KnowledgeBase,
+    KnowledgeBaseMembership,
     KnowledgeBaseRequest,
     KnowledgeBaseRequestEvent,
 )
@@ -53,6 +55,8 @@ from app.schemas.knowledge_bases import (
     KnowledgeBaseCreate,
     KnowledgeBaseListResponse,
     KnowledgeBaseMembershipInput,
+    KnowledgeBaseMembershipListResponse,
+    KnowledgeBaseMembershipPublic,
     KnowledgeBasePatch,
     KnowledgeBasePublic,
     KnowledgeBaseRequestAction,
@@ -280,7 +284,77 @@ def grant_knowledge_base_membership(
         space = ensure_space_access(
             session, knowledge_base_id=knowledge_base_id, user=current_user, require_published=False
         )
-        grant_membership(session, space=space, user_id=payload.user_id, actor=current_user)
+        user_id = payload.user_id
+        if payload.email is not None:
+            target = session.scalar(select(User).where(User.email == str(payload.email)))
+            if target is None:
+                raise KnowledgeBaseNotFoundError("User not found")
+            user_id = target.id
+        if user_id is None:  # pragma: no cover - schema guarantees one reference
+            raise KnowledgeBaseNotFoundError("User not found")
+        grant_membership(session, space=space, user_id=user_id, actor=current_user)
+        session.commit()
+    except Exception as error:
+        session.rollback()
+        _raise_workflow_error(error)
+
+
+@router.get(
+    "/knowledge-bases/{knowledge_base_id}/memberships",
+    response_model=KnowledgeBaseMembershipListResponse,
+)
+def list_knowledge_base_memberships(
+    knowledge_base_id: str,
+    current_user: StaffOnly,
+    session: DbSession,
+) -> KnowledgeBaseMembershipListResponse:
+    try:
+        space = ensure_space_access(
+            session, knowledge_base_id=knowledge_base_id, user=current_user, require_published=False
+        )
+    except (KnowledgeBaseAccessError, KnowledgeBaseNotFoundError) as error:
+        _raise_workflow_error(error)
+    memberships = list(
+        session.execute(
+            select(KnowledgeBaseMembership, User)
+            .join(User, User.id == KnowledgeBaseMembership.user_id)
+            .where(KnowledgeBaseMembership.knowledge_base_id == space.id)
+            .order_by(User.email, KnowledgeBaseMembership.id)
+        )
+    )
+    return KnowledgeBaseMembershipListResponse(
+        items=[
+            KnowledgeBaseMembershipPublic(
+                id=membership.id,
+                user_id=membership.user_id,
+                email=user.email,
+                display_name=user.display_name,
+                created_by=membership.created_by,
+                created_at=membership.created_at,
+            )
+            for membership, user in memberships
+        ]
+    )
+
+
+@router.delete(
+    "/knowledge-bases/{knowledge_base_id}/memberships/{membership_id}",
+    status_code=status.HTTP_204_NO_CONTENT,
+)
+def revoke_knowledge_base_membership(
+    knowledge_base_id: str,
+    membership_id: str,
+    current_user: StaffOnly,
+    session: DbSession,
+) -> None:
+    try:
+        space = ensure_space_access(
+            session, knowledge_base_id=knowledge_base_id, user=current_user, require_published=False
+        )
+        membership = session.get(KnowledgeBaseMembership, membership_id)
+        if membership is None:
+            raise KnowledgeBaseNotFoundError("Knowledge-base membership not found")
+        revoke_membership(session, space=space, membership=membership, actor=current_user)
         session.commit()
     except Exception as error:
         session.rollback()

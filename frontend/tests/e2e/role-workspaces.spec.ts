@@ -155,8 +155,35 @@ const underReviewRequest = {
   updated_at: "2026-01-01T00:00:00Z"
 };
 
-async function installApiMocks(page: Page, role: TestRole) {
+const managedPatient = {
+  ...users.patient,
+  status: "active",
+  created_at: "2026-01-01T00:00:00Z"
+};
+
+const revokedConversation = {
+  id: "revoked-conversation-e2e",
+  knowledge_base_id: "revoked-space-e2e",
+  state: "AI_ACTIVE",
+  assigned_agent: null,
+  handoff_reason: null,
+  safety_level: "routine",
+  runtime_configuration_version: null,
+  version: 1,
+  created_at: "2026-01-01T00:00:00Z",
+  updated_at: "2026-01-01T00:00:00Z",
+  closed_at: null
+};
+
+type ApiMockOptions = {
+  conversations?: object[];
+  spaces?: object[];
+};
+
+async function installApiMocks(page: Page, role: TestRole, options: ApiMockOptions = {}) {
   const user = users[role];
+  const conversations = options.conversations ?? [];
+  const spaces = options.spaces ?? [publishedKnowledgeBase];
 
   await page.route("**/api/v1/**", async (route) => {
     const request = route.request();
@@ -209,10 +236,26 @@ async function installApiMocks(page: Page, role: TestRole) {
       return;
     }
 
+    if (pathname.endsWith("/agent/active")) {
+      await route.fulfill({
+        contentType: "application/json",
+        body: JSON.stringify({ items: [], next_cursor: null })
+      });
+      return;
+    }
+
     if (pathname.endsWith("/knowledge-bases") && request.method() === "GET") {
       await route.fulfill({
         contentType: "application/json",
-        body: JSON.stringify({ items: [publishedKnowledgeBase] })
+        body: JSON.stringify({ items: spaces })
+      });
+      return;
+    }
+
+    if (/\/knowledge-bases\/[^/]+\/memberships$/.test(pathname) && request.method() === "GET") {
+      await route.fulfill({
+        contentType: "application/json",
+        body: JSON.stringify({ items: [] })
       });
       return;
     }
@@ -220,7 +263,7 @@ async function installApiMocks(page: Page, role: TestRole) {
     if (pathname.endsWith("/conversations") && request.method() === "GET") {
       await route.fulfill({
         contentType: "application/json",
-        body: JSON.stringify({ items: [] })
+        body: JSON.stringify({ items: conversations })
       });
       return;
     }
@@ -236,7 +279,56 @@ async function installApiMocks(page: Page, role: TestRole) {
     if (pathname.endsWith("/knowledge-base-requests/review-capabilities")) {
       await route.fulfill({
         contentType: "application/json",
-        body: JSON.stringify({ can_approve: role !== "review_agent" })
+        body: JSON.stringify({
+          can_approve: role !== "review_agent",
+          can_retry_processing: role === "admin" || role === "moderator"
+        })
+      });
+      return;
+    }
+
+    if (pathname.endsWith("/users") && request.method() === "GET") {
+      await route.fulfill({
+        contentType: "application/json",
+        body: JSON.stringify({
+          items: [
+            { ...user, status: "active", created_at: "2026-01-01T00:00:00Z" },
+            managedPatient
+          ]
+        })
+      });
+      return;
+    }
+
+    if (/\/users\/[^/]+$/.test(pathname) && request.method() === "PATCH") {
+      const payload = request.postDataJSON() as { role?: string; status?: string };
+      await route.fulfill({
+        contentType: "application/json",
+        body: JSON.stringify({
+          user: { ...managedPatient, role: payload.role ?? managedPatient.role, status: payload.status ?? managedPatient.status }
+        })
+      });
+      return;
+    }
+
+    if (pathname.endsWith("/audit-events")) {
+      await route.fulfill({
+        contentType: "application/json",
+        body: JSON.stringify({
+          items: [
+            {
+              id: "audit-e2e",
+              actor_id: users.admin.id,
+              action: "knowledge_base_request.processing_retry_requested",
+              resource_type: "knowledge_base_request",
+              resource_id: underReviewRequest.id,
+              request_id: null,
+              trace_id: "trace-e2e",
+              metadata: { retried_document_count: 1 },
+              created_at: "2026-01-01T00:00:00Z"
+            }
+          ]
+        })
       });
       return;
     }
@@ -388,6 +480,16 @@ test("patient can browse an approved knowledge base before starting a new conver
   await expect(page.getByRole("button", { name: "Start new conversation" })).toBeVisible();
 });
 
+test("patient sees a safe recovery path instead of a revoked conversation transcript", async ({ page }) => {
+  await installApiMocks(page, "patient", { conversations: [revokedConversation] });
+  await signIn(page, "patient");
+
+  await page.getByRole("button", { name: /Knowledge base/ }).click();
+
+  await expect(page.getByText("its transcript cannot be opened", { exact: false })).toBeVisible();
+  await expect(page.getByText("Choose another approved space", { exact: false })).toBeVisible();
+});
+
 test("patient can reach a private knowledge-space request from primary navigation", async ({ page }) => {
   await installApiMocks(page, "patient");
   await signIn(page, "patient");
@@ -430,7 +532,28 @@ test("admin can sign in and render administration", async ({ page }) => {
   await expect(page.getByRole("heading", { name: "Foundation administration is ready" })).toBeVisible();
   await expect(page.getByRole("link", { name: "Open knowledge base" })).toBeVisible();
   await expect(page.getByRole("link", { name: "Providers", exact: true })).toBeVisible();
+  await expect(page.getByRole("link", { name: "Users & roles", exact: true })).toBeVisible();
+  await expect(page.getByRole("link", { name: "Audit logs", exact: true })).toBeVisible();
   await expect(page.getByRole("link", { name: "Chat", exact: true })).toHaveCount(0);
+});
+
+test("admin can change a user's fixed role with confirmation and inspect audit history", async ({ page }) => {
+  await installApiMocks(page, "admin");
+  await signIn(page, "admin");
+  await page.getByRole("link", { name: "Users & roles", exact: true }).click();
+
+  await expect(page).toHaveURL(/\/admin\/users$/);
+  await expect(page.getByRole("heading", { name: "Users and roles" })).toBeVisible();
+  const patientCard = page.getByTestId(`user-card-${managedPatient.id}`);
+  await patientCard.getByLabel("Role").selectOption("moderator");
+  await patientCard.getByRole("checkbox").check();
+  await patientCard.getByRole("button", { name: "Save access" }).click();
+  await expect(page.getByText("Pat Demo's access was updated", { exact: false })).toBeVisible();
+
+  await page.getByRole("link", { name: "Audit logs", exact: true }).click();
+  await expect(page).toHaveURL(/\/admin\/audit$/);
+  await expect(page.getByRole("heading", { name: "Audit history" })).toBeVisible();
+  await expect(page.getByText("knowledge_base_request.processing_retry_requested", { exact: true })).toBeVisible();
 });
 
 test("admin can review provider persistence and an embedding-index lifecycle", async ({ page }) => {

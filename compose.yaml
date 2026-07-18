@@ -155,7 +155,7 @@ services:
           "CMD",
           "python",
           "-c",
-          "from urllib.request import urlopen; urlopen('http://127.0.0.1:7997/v1/models', timeout=5).read()",
+          "from urllib.request import urlopen; urlopen('http://127.0.0.1:7997/health', timeout=5).read()",
         ]
       interval: 15s
       timeout: 8s
@@ -177,7 +177,7 @@ services:
         "--model",
         "${VLLM_CHAT_MODEL:-Qwen/Qwen2.5-1.5B-Instruct}",
         "--gpu-memory-utilization",
-        "${VLLM_CHAT_GPU_MEMORY_UTILIZATION:-0.32}",
+        "${VLLM_CHAT_GPU_MEMORY_UTILIZATION:-0.30}",
         "--max-model-len",
         "${VLLM_CHAT_MAX_MODEL_LEN:-4096}",
         "--host",

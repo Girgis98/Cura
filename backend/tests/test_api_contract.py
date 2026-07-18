@@ -32,6 +32,7 @@ EXPECTED_OPERATIONS: dict[str, frozenset[str]] = {
     "/api/v1/conversations/{conversation_id}/stop": frozenset({"post"}),
     "/api/v1/conversations/{conversation_id}/handoff/request": frozenset({"post"}),
     "/api/v1/agent/queue": frozenset({"get"}),
+    "/api/v1/agent/active": frozenset({"get"}),
     "/api/v1/agent/conversations/{conversation_id}": frozenset({"get"}),
     "/api/v1/agent/conversations/{conversation_id}/messages": frozenset({"get", "post"}),
     "/api/v1/agent/conversations/{conversation_id}/claim": frozenset({"post"}),
@@ -42,7 +43,10 @@ EXPECTED_OPERATIONS: dict[str, frozenset[str]] = {
     "/api/v1/knowledge-bases/{knowledge_base_id}": frozenset({"get", "patch"}),
     "/api/v1/knowledge-bases/{knowledge_base_id}/publish": frozenset({"post"}),
     "/api/v1/knowledge-bases/{knowledge_base_id}/archive": frozenset({"post"}),
-    "/api/v1/knowledge-bases/{knowledge_base_id}/memberships": frozenset({"post"}),
+    "/api/v1/knowledge-bases/{knowledge_base_id}/memberships": frozenset({"get", "post"}),
+    "/api/v1/knowledge-bases/{knowledge_base_id}/memberships/{membership_id}": frozenset(
+        {"delete"}
+    ),
     "/api/v1/knowledge-base-requests": frozenset({"post"}),
     "/api/v1/knowledge-base-requests/mine": frozenset({"get"}),
     "/api/v1/knowledge-base-requests/review-queue": frozenset({"get"}),
@@ -104,6 +108,7 @@ def _concrete_path(path: str) -> str:
     replacements = {
         "{conversation_id}": "conversation-contract-test",
         "{knowledge_base_id}": "knowledge-base-contract-test",
+        "{membership_id}": "membership-contract-test",
         "{request_id}": "request-contract-test",
         "{document_id}": "document-contract-test",
         "{connection_id}": "connection-contract-test",

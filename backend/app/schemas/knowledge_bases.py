@@ -5,7 +5,7 @@ from __future__ import annotations
 from datetime import datetime
 from typing import Annotated
 
-from pydantic import BaseModel, ConfigDict, Field, field_validator
+from pydantic import BaseModel, ConfigDict, EmailStr, Field, field_validator, model_validator
 
 from app.models.enums import (
     DocumentStatus,
@@ -69,7 +69,27 @@ class KnowledgeBasePatch(BaseModel):
 
 
 class KnowledgeBaseMembershipInput(BaseModel):
-    user_id: Annotated[str, Field(min_length=1, max_length=36)]
+    user_id: Annotated[str | None, Field(min_length=1, max_length=36)] = None
+    email: EmailStr | None = None
+
+    @model_validator(mode="after")
+    def require_one_user_reference(self) -> KnowledgeBaseMembershipInput:
+        if bool(self.user_id) == bool(self.email):
+            raise ValueError("Provide exactly one of user_id or email")
+        return self
+
+
+class KnowledgeBaseMembershipPublic(BaseModel):
+    id: str
+    user_id: str
+    email: EmailStr
+    display_name: str
+    created_by: str | None = None
+    created_at: datetime
+
+
+class KnowledgeBaseMembershipListResponse(BaseModel):
+    items: list[KnowledgeBaseMembershipPublic]
 
 
 class KnowledgeBasePublic(BaseModel):

@@ -16,11 +16,11 @@ any state -> CLOSED
 Safety rules, unsupported evidence, a direct request for a person, and operational failures can request the handoff. Urgent risk receives the emergency-oriented response immediately; it does not wait for an agent queue.
 
 The handoff operation is intentionally an application-owned, policy-gated
-"human intervention" action rather than a general LLM tool. Deterministic
-safety checks and explicit patient requests may invoke it, and the database
-state machine performs the transition. The generation model has no authority
-to call arbitrary tools, claim a conversation, choose an agent, or override
-ownership.
+"human intervention" typed action/tool boundary rather than a general model
+tool. Deterministic safety checks and explicit patient requests may invoke it,
+and the database state machine performs the transition. A generation model
+may recommend escalation, but has no authority to call arbitrary tools, claim
+a conversation, choose an agent, or override ownership.
 
 ## Ownership guarantees
 

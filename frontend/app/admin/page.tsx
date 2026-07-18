@@ -1,5 +1,5 @@
 import Link from "next/link";
-import { BookOpen, Settings2 } from "lucide-react";
+import { BookOpen, ClipboardCheck, Settings2, ShieldCheck, Users } from "lucide-react";
 
 import { AppShell } from "@/components/app-shell";
 import { RoleGate } from "@/components/role-gate";
@@ -19,7 +19,7 @@ export default function AdminPage() {
               capabilities, and activate immutable runtime configurations.
             </p>
           </section>
-          <div className="grid gap-4 sm:grid-cols-2">
+          <div className="grid gap-4 sm:grid-cols-2 xl:grid-cols-3">
             <Card>
               <CardHeader>
                 <span className="flex h-10 w-10 items-center justify-center rounded-xl bg-teal-soft text-teal">
@@ -31,6 +31,48 @@ export default function AdminPage() {
                 <p>Upload, prepare, and publish private source documents for grounded answers.</p>
                 <Button asChild variant="secondary">
                   <Link href="/admin/knowledge-base">Open knowledge base</Link>
+                </Button>
+              </CardContent>
+            </Card>
+            <Card>
+              <CardHeader>
+                <span className="flex h-10 w-10 items-center justify-center rounded-xl bg-teal-soft text-teal">
+                  <ClipboardCheck className="h-5 w-5" aria-hidden="true" />
+                </span>
+                <h2 className="pt-3 font-display text-xl font-semibold text-ink">Review queue</h2>
+              </CardHeader>
+              <CardContent className="space-y-4 text-sm leading-6 text-ink-muted">
+                <p>Inspect submitted personal spaces, record review decisions, and retry failed approved processing.</p>
+                <Button asChild variant="secondary">
+                  <Link href="/review">Open review queue</Link>
+                </Button>
+              </CardContent>
+            </Card>
+            <Card>
+              <CardHeader>
+                <span className="flex h-10 w-10 items-center justify-center rounded-xl bg-teal-soft text-teal">
+                  <Users className="h-5 w-5" aria-hidden="true" />
+                </span>
+                <h2 className="pt-3 font-display text-xl font-semibold text-ink">Users and roles</h2>
+              </CardHeader>
+              <CardContent className="space-y-4 text-sm leading-6 text-ink-muted">
+                <p>Assign fixed roles, disable access safely, and apply changes on each user&apos;s next request.</p>
+                <Button asChild variant="secondary">
+                  <Link href="/admin/users">Manage users</Link>
+                </Button>
+              </CardContent>
+            </Card>
+            <Card>
+              <CardHeader>
+                <span className="flex h-10 w-10 items-center justify-center rounded-xl bg-teal-soft text-teal">
+                  <ShieldCheck className="h-5 w-5" aria-hidden="true" />
+                </span>
+                <h2 className="pt-3 font-display text-xl font-semibold text-ink">Audit history</h2>
+              </CardHeader>
+              <CardContent className="space-y-4 text-sm leading-6 text-ink-muted">
+                <p>Search redacted operational history for access, review, provider, and ingestion investigations.</p>
+                <Button asChild variant="secondary">
+                  <Link href="/admin/audit">Open audit history</Link>
                 </Button>
               </CardContent>
             </Card>

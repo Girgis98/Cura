@@ -62,6 +62,7 @@ function senderLabel(message: ConversationMessage): string {
 export function AgentConsole() {
   const { session } = useAuth();
   const [queue, setQueue] = useState<AgentQueueItem[]>([]);
+  const [activeConversations, setActiveConversations] = useState<AgentQueueItem[]>([]);
   const [selected, setSelected] = useState<Conversation | null>(null);
   const [messages, setMessages] = useState<ConversationMessage[]>([]);
   const [reply, setReply] = useState("");
@@ -72,12 +73,16 @@ export function AgentConsole() {
 
   const accessToken = session?.accessToken;
 
-  const loadQueue = useCallback(async () => {
+  const loadWork = useCallback(async () => {
     if (!accessToken) {
       return;
     }
-    const response = await apiRequest<AgentQueueResponse>("/agent/queue", { accessToken });
-    setQueue(response.items);
+    const [queueResponse, activeResponse] = await Promise.all([
+      apiRequest<AgentQueueResponse>("/agent/queue", { accessToken }),
+      apiRequest<AgentQueueResponse>("/agent/active", { accessToken })
+    ]);
+    setQueue(queueResponse.items);
+    setActiveConversations(activeResponse.items);
   }, [accessToken]);
 
   const loadTranscript = useCallback(
@@ -100,29 +105,29 @@ export function AgentConsole() {
       return;
     }
     setLoading(true);
-    void loadQueue()
+    void loadWork()
       .catch((requestError: unknown) => {
         setError(isApiError(requestError) ? requestError.message : "Unable to load the escalation queue.");
       })
       .finally(() => setLoading(false));
-  }, [accessToken, loadQueue]);
+  }, [accessToken, loadWork]);
 
   useEffect(() => {
     if (!accessToken) {
       return;
     }
     const intervalId = window.setInterval(() => {
-      void loadQueue().catch(() => undefined);
+      void loadWork().catch(() => undefined);
       if (selected) {
         void loadTranscript(selected.id).catch(() => undefined);
       }
     }, 4_000);
     return () => window.clearInterval(intervalId);
-  }, [accessToken, loadQueue, loadTranscript, selected]);
+  }, [accessToken, loadTranscript, loadWork, selected]);
 
   const selectedQueueItem = useMemo(
-    () => queue.find((item) => item.conversation.id === selected?.id) ?? null,
-    [queue, selected?.id]
+    () => [...queue, ...activeConversations].find((item) => item.conversation.id === selected?.id) ?? null,
+    [activeConversations, queue, selected?.id]
   );
   const canReply =
     selected?.state === "HUMAN_ACTIVE" && selected.assigned_agent?.id === session?.user.id;
@@ -151,7 +156,7 @@ export function AgentConsole() {
         { method: "POST", accessToken, json: { expected_version: selected.version } }
       );
       setSelected(response.conversation);
-      await Promise.all([loadQueue(), loadTranscript(selected.id)]);
+      await Promise.all([loadWork(), loadTranscript(selected.id)]);
     } catch (requestError) {
       setError(
         isApiError(requestError) && requestError.code === "CONFLICT"
@@ -160,7 +165,7 @@ export function AgentConsole() {
             ? requestError.message
             : "Unable to claim the conversation."
       );
-      void loadQueue().catch(() => undefined);
+      void loadWork().catch(() => undefined);
     } finally {
       setWorking(null);
     }
@@ -205,7 +210,7 @@ export function AgentConsole() {
         { method: "POST", accessToken, json: { expected_version: selected.version } }
       );
       setSelected(response.conversation);
-      await Promise.all([loadQueue(), loadTranscript(selected.id)]);
+      await Promise.all([loadWork(), loadTranscript(selected.id)]);
     } catch (requestError) {
       setError(isApiError(requestError) ? requestError.message : "Unable to update ownership.");
     } finally {
@@ -266,6 +271,33 @@ export function AgentConsole() {
                 <p className="mt-2 text-xs text-ink-soft">Waiting since {formatDateTime(item.waiting_since)}</p>
               </button>
             ))}
+            <div className="border-t border-line/15 pt-4">
+              <p className="cura-eyebrow">My active conversations</p>
+              <p className="mt-1 text-xs leading-5 text-ink-muted">Claimed conversations stay here after a refresh until you return them to AI or close them.</p>
+            </div>
+            {activeConversations.map((item) => (
+              <button
+                key={item.conversation.id}
+                type="button"
+                onClick={() => void chooseConversation(item)}
+                className={cn(
+                  "w-full rounded-lg border p-3 text-left text-sm transition focus:outline-none focus:ring-2 focus:ring-teal",
+                  selected?.id === item.conversation.id
+                    ? "border-teal bg-teal/5"
+                    : "border-line/20 hover:border-teal/50"
+                )}
+              >
+                <div className="flex items-start justify-between gap-2">
+                  <p className="font-semibold text-ink">{item.user_display_name}</p>
+                  <StatusBadge tone="info">active</StatusBadge>
+                </div>
+                <p className="mt-2 line-clamp-2 text-xs leading-5 text-ink-muted">
+                  {item.last_message_preview ?? "No patient message preview available."}
+                </p>
+                <p className="mt-2 text-xs text-ink-soft">Updated {formatDateTime(item.conversation.updated_at)}</p>
+              </button>
+            ))}
+            {!loading && activeConversations.length === 0 ? <p className="text-sm text-ink-muted">No active conversations assigned to you.</p> : null}
           </CardContent>
         </Card>
 

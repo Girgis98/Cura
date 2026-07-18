@@ -248,6 +248,25 @@ def grant_membership(
     return _grant_membership(session, space=space, user_id=user_id, actor=actor)
 
 
+def revoke_membership(
+    session: Session, *, space: KnowledgeBase, membership: KnowledgeBaseMembership, actor: User
+) -> None:
+    if not is_staff(actor):
+        raise KnowledgeBaseAccessError("Only staff can manage knowledge-base access")
+    if membership.knowledge_base_id != space.id:
+        raise KnowledgeBaseNotFoundError("Knowledge-base membership not found")
+    record_audit_event(
+        session,
+        action="knowledge_base.access_revoked",
+        resource_type="knowledge_base",
+        resource_id=space.id,
+        actor_id=actor.id,
+        metadata={"grantee_id": membership.user_id},
+    )
+    session.delete(membership)
+    session.flush()
+
+
 def _grant_membership(
     session: Session, *, space: KnowledgeBase, user_id: str, actor: User
 ) -> KnowledgeBaseMembership:
