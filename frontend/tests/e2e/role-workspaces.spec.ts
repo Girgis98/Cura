@@ -879,6 +879,7 @@ test("admin can add and remove reusable documents from a space", async ({ page }
   await expect(page.getByRole("heading", { name: "Synthetic patient guide sources" })).toBeVisible();
   await expect(page.getByText("Assigned patient guide", { exact: true }).first()).toBeVisible();
   await expect(page.getByText("All system-ingested sources", { exact: true })).toBeVisible();
+  await expect(page.getByRole("button", { name: "Refresh library" })).toBeVisible();
   await expect(page.getByText("Library medication guide", { exact: true })).toBeVisible();
 
   await page.getByRole("button", { name: "Add to selected space" }).click();
@@ -887,6 +888,20 @@ test("admin can add and remove reusable documents from a space", async ({ page }
   page.once("dialog", (dialog) => void dialog.accept());
   await assignedRow.getByRole("button", { name: "Remove from selected space" }).click();
   await expect(assignedRow.getByRole("button", { name: "Add to selected space" })).toBeVisible();
+});
+
+test("admin can remove the last document and leave a space source-free", async ({ page }) => {
+  await installApiMocks(page, "admin", { documents: [assignedDocument] });
+  await signIn(page, "admin");
+  await page.getByRole("link", { name: "Open knowledge base" }).click();
+
+  await expect(page.getByRole("heading", { name: "Synthetic patient guide sources" })).toBeVisible();
+  page.once("dialog", (dialog) => void dialog.accept());
+  await page.getByRole("button", { name: "Remove from selected space" }).first().click();
+
+  await expect(page.getByText("No documents are in this space.", { exact: false })).toBeVisible();
+  const libraryRow = page.getByRole("row").filter({ hasText: "Assigned patient guide" }).last();
+  await expect(libraryRow.getByRole("button", { name: "Add to selected space" })).toBeVisible();
 });
 
 test("admin can inspect dense, exact, fusion, and reranking retrieval diagnostics", async ({ page }) => {

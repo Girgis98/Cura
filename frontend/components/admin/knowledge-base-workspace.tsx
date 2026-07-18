@@ -274,6 +274,19 @@ export function KnowledgeBaseWorkspace() {
     }
   }
 
+  async function refreshDocumentLibrary() {
+    if (!accessToken) return;
+    setWorking("documents-refresh");
+    setError(null);
+    try {
+      await loadDocuments();
+    } catch (requestError) {
+      setError(isApiError(requestError) ? requestError.message : "Unable to refresh the document library.");
+    } finally {
+      setWorking(null);
+    }
+  }
+
   async function updateDocument(document: KnowledgeDocument, action: "reindex" | "disable") {
     if (!accessToken) {
       return;
@@ -547,7 +560,7 @@ export function KnowledgeBaseWorkspace() {
           </form>
           <div className="space-y-3">
             <label className="block text-sm font-medium text-ink">Selected space<select className="cura-field mt-1" value={selectedKnowledgeBaseId} onChange={(event) => setSelectedKnowledgeBaseId(event.target.value)}><option value="">Choose a space</option>{spaces.map((space) => <option key={space.id} value={space.id}>{space.name} · {space.status}</option>)}</select></label>
-            {selectedSpace ? <div className="flex flex-wrap items-center gap-3"><StatusBadge tone={selectedSpace.status === "published" ? "positive" : selectedSpace.status === "processing" ? "warning" : "neutral"}>{selectedSpace.status}</StatusBadge><Button type="button" variant="secondary" onClick={() => void publishSpace()} disabled={working !== null || selectedSpace.status === "published" || selectedSpace.status === "archived"}>Publish when documents are ready</Button><Button type="button" variant="ghost" onClick={() => void archiveSpace()} disabled={working !== null || selectedSpace.status === "archived"}>Archive space</Button></div> : null}
+            {selectedSpace ? <div className="flex flex-wrap items-center gap-3"><StatusBadge tone={selectedSpace.status === "published" ? "positive" : selectedSpace.status === "processing" ? "warning" : "neutral"}>{selectedSpace.status}</StatusBadge><Button type="button" variant="secondary" onClick={() => void publishSpace()} disabled={working !== null || selectedSpace.status === "published" || selectedSpace.status === "archived"}>{scopedDocuments.length === 0 ? "Publish empty space" : "Publish when documents are ready"}</Button><Button type="button" variant="ghost" onClick={() => void archiveSpace()} disabled={working !== null || selectedSpace.status === "archived"}>Archive space</Button></div> : null}
             {selectedSpace ? (
               <form className="space-y-3 rounded-lg border border-line/20 p-3" onSubmit={(event) => void saveSpaceDetails(event)}>
                 <div>
@@ -731,7 +744,7 @@ export function KnowledgeBaseWorkspace() {
             <CardContent className="overflow-x-auto">
               {loading ? <p className="text-sm text-ink-muted">Loading documents…</p> : null}
               {!loading && scopedDocuments.length === 0 ? (
-                <p className="text-sm leading-6 text-ink-muted">No documents are in this space. Add any Ready source from the shared ingested document library below.</p>
+                <p className="text-sm leading-6 text-ink-muted">No documents are in this space. Add any Ready source from the shared ingested document library below, or publish it empty for greetings and other general conversation only.</p>
               ) : null}
               {scopedDocuments.length > 0 ? (
                 <table className="min-w-full text-left text-sm">
@@ -805,7 +818,13 @@ export function KnowledgeBaseWorkspace() {
                   <p className="cura-eyebrow">Ingested document library</p>
                   <h2 className="text-lg font-bold">All system-ingested sources</h2>
                 </div>
-                <StatusBadge tone="neutral">{libraryDocuments.length} document{libraryDocuments.length === 1 ? "" : "s"}</StatusBadge>
+                <div className="flex items-center gap-2">
+                  <StatusBadge tone="neutral">{libraryDocuments.length} document{libraryDocuments.length === 1 ? "" : "s"}</StatusBadge>
+                  <Button type="button" size="small" variant="ghost" onClick={() => void refreshDocumentLibrary()} disabled={working !== null}>
+                    <RefreshCw className="mr-1 h-3.5 w-3.5" aria-hidden="true" />
+                    {working === "documents-refresh" ? "Refreshing…" : "Refresh library"}
+                  </Button>
+                </div>
               </div>
               <p className="mt-2 text-sm leading-6 text-ink-muted">Every source remains here after ingestion, whether it belongs to zero, one, or many spaces. Add or remove the selected space membership without moving or deleting the source.</p>
             </CardHeader>

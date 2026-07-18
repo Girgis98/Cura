@@ -210,9 +210,13 @@ def publish_space(session: Session, *, space: KnowledgeBase, actor: User) -> Kno
             )
         )
     )
-    if not documents or any(document.status != DocumentStatus.READY for document in documents):
+    # A published space may intentionally have no source memberships.  It is
+    # still a valid conversational boundary: deterministic small-talk intents
+    # (greetings, thanks, capabilities, and goodbyes) can be answered, while
+    # knowledge questions correctly receive the no-evidence response.
+    if any(document.status != DocumentStatus.READY for document in documents):
         raise KnowledgeBaseRequestTransitionError(
-            "All knowledge-base documents must be ready before publication"
+            "All assigned knowledge-base documents must be ready before publication"
         )
     space.status = KnowledgeBaseStatus.PUBLISHED
     space.published_at = datetime.now(UTC)
