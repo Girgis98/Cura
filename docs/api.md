@@ -28,6 +28,7 @@ message.started
 safety.completed
 retrieval.started
 retrieval.completed
+intent.completed
 token.delta
 citation
 message.completed

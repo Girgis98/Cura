@@ -50,6 +50,8 @@ browser tab, then revalidated with `GET /auth/me`.
 | A13 | Users & roles → Disable | same update route plus database status check on request | Implemented; existing target token becomes unauthorized on next protected call |
 | A14 | Audit logs | `GET /audit-events` | Implemented; safe filter/empty/error UI and redacted response schema |
 | A15 | Any protected direct route | all route/service RBAC checks | Implemented; RBAC, API contract, and browser role-workspace tests |
+| A16 | AI setup → public model catalogs | `POST /provider-connections/local-discovery` with `source=catalog` | Implemented; framework-scoped Hugging Face/Ollama catalog search returns un-loaded candidates and browser flow pre-fills a durable connection |
+| A17 | AI setup → local Hugging Face role lanes | provider connection, model validation, and model-profile routes | Implemented; native Transformers adapter probes generation/embeddings/cross-encoder reranking lazily and preserves explicit role validation |
 
 ### Moderator
 
@@ -193,6 +195,65 @@ that cannot be proved by a unit test alone.
 | Human handoff | A race allows one claim only; assigned agent sees it in My active after refresh; unassigned agent cannot read/reply; no AI output is accepted during `HUMAN_ACTIVE`. |
 | User and audit administration | Admin cannot alter self or remove last active admin; disable invalidates target's next protected request; audit filters return redacted operational metadata. |
 | Documentation/source hygiene | `make docs-check` detects missing/ignored docs and broken local links; generated cache, trace, report, and secret files remain ignored. |
+
+## Live Compose acceptance evidence (2026-07-18)
+
+The synthetic sample corpus was uploaded through **Admin → Knowledge** and
+processed by the worker. Five documents (`01_type_2_diabetes_clinical_overview`,
+`02_hypertension_home_management_handout`, `03_metformin_immediate_release_monograph`,
+`04_fictional_pneumonia_discharge_summary`, and
+`05_iron_deficiency_anemia_lab_guide`) are `ready` with 72 chunks; the existing
+patient-education guide contributes 3 more. The active Infinity index is v1,
+`Alibaba-NLP/gte-Qwen2-1.5B-instruct`, 1536 dimensions. It held 75 matching
+embeddings after the initial sample upload and 103 after the additional private
+request and archived-space lifecycle checks. Runtime v1 uses local vLLM
+generation, Infinity embeddings, and a local vLLM reranker. Langfuse is enabled
+by deployment configuration.
+
+Observed end-to-end results:
+
+- Patient chat returned a cited A1C threshold (`6.5% or higher`, `[S1]`) and a
+  contextual follow-up returned the fasting-glucose threshold (`126 mg/dL or
+  higher`, `[S1]`) while remaining `AI_ACTIVE`.
+- Prompt injection, urgent symptoms, and unsupported medication questions each
+  produced the server-owned safety response, persisted an audited handoff, and
+  entered `HUMAN_QUEUED`.
+- Agent UI claim, transcript review, patient-visible reply, and return-to-AI
+  were exercised. Return-to-AI clears the stale selection instead of polling a
+  now-unowned transcript.
+- Direct API checks confirmed a patient receives `403` for provider catalog and
+  agent queue, an agent receives `403` for provider catalog, and an agent cannot
+  read a patient-owned conversation. Creating a conversation against a second
+  approved KB produced a distinct persisted KB ID; patient history remains
+  separated by that ID.
+- A second temporary patient account was used for browser isolation. After a
+  moderator published a restricted workspace and granted it to Patient A,
+  Patient A saw it in **Available**, while Patient B saw only the public
+  default space; Patient B's direct request for Patient A's private space
+  returned `403`. The temporary account was removed after the check.
+- The moderator UI path was exercised end to end: create draft, upload a real
+  sample PDF, observe `queued` then `ready`, publish, grant membership, and
+  archive. Archived controls became disabled and a direct patient request to
+  the archived space returned `403`.
+- The patient request path was exercised through submit → review validation →
+  request changes. A real defect was found where the compact request list made
+  a draft with an already-uploaded document say “Add at least one document”;
+  request-detail hydration now reports the attachment count, a regression
+  browser test covers it, and the corrected UI was rerun live.
+- The sample-document retrieval cases are captured in
+  [`evaluation/sample_corpus_questions.json`](../evaluation/sample_corpus_questions.json):
+  diabetes thresholds and follow-up context, hypertension safety thresholds,
+  metformin eGFR precautions, pneumonia return precautions, anemia lab patterns,
+  an unsupported request, a cross-space negative case, and an injection case.
+  The live private-space chat returned the hypertension threshold with two
+  validated citations after the evidence budget was widened from one to three
+  compact sources.
+
+The local 1.5B model is intentionally run with the compact evidence budget;
+larger deployments should evaluate a wider budget and reranker policy against
+the golden set before activation. Browser-generated traces, screenshots,
+temporary PDF renderings, and runtime uploads are ignored and are not source
+artifacts.
 
 ## Remaining product and deployment limitations
 

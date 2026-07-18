@@ -137,6 +137,18 @@ export interface ChatStreamSafetyCompleted {
   emergency: boolean;
 }
 
+export type ConversationIntent =
+  | "greeting"
+  | "goodbye"
+  | "gratitude"
+  | "capabilities"
+  | "acknowledgement"
+  | "knowledge_query";
+
+export interface ChatStreamIntentCompleted {
+  category: ConversationIntent;
+}
+
 export interface ChatStreamRetrievalStarted {
   query_rewritten: boolean;
 }
@@ -174,6 +186,7 @@ export interface ChatStreamError {
 export type ChatStreamEvent =
   | { event: "message.accepted"; data: ChatStreamMessage }
   | { event: "safety.completed"; data: ChatStreamSafetyCompleted }
+  | { event: "intent.completed"; data: ChatStreamIntentCompleted }
   | { event: "retrieval.started"; data: ChatStreamRetrievalStarted }
   | { event: "retrieval.completed"; data: ChatStreamRetrievalCompleted }
   | { event: "message.started"; data: ChatStreamMessage }

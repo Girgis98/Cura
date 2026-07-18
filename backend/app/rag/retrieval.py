@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import re
 from collections.abc import Mapping
 from typing import Any, cast
 
@@ -161,10 +162,19 @@ def lexical_retrieve(
         scope,
     )
     with application_stage_span("retrieval.lexical") as span:
-        rows = session.execute(
-            statement,
-            {"query": _lexical_query(query), "top_k": top_k, **scope_parameters},
-        ).all()
+        lexical_query = _lexical_query(query)
+        parameters = {"query": lexical_query, "top_k": top_k, **scope_parameters}
+        rows = session.execute(statement, parameters).all()
+        if not rows:
+            # Natural-language questions often contain several words that are
+            # absent from the source chunk (for example, "meets" or
+            # "according to"). PostgreSQL's default web-search semantics are
+            # conjunctive, so retry once with a bounded disjunction rather than
+            # returning an empty lexical result and discarding useful evidence.
+            fallback_query = _lexical_or_query(lexical_query)
+            if fallback_query and fallback_query != lexical_query:
+                parameters["query"] = fallback_query
+                rows = session.execute(statement, parameters).all()
         candidates = [
             _candidate_from_row(
                 cast(Mapping[str, Any], row._mapping),
@@ -291,3 +301,12 @@ def _lexical_query(query: str) -> str:
         if word.casefold() not in _LEXICAL_FILLER_WORDS
     ]
     return " ".join(words[:20]) or query
+
+
+def _lexical_or_query(query: str) -> str:
+    """Build a safe, bounded OR fallback for conversational lexical queries."""
+
+    words = re.findall(r"[^\W_]+(?:[-'][^\W_]+)*", query, flags=re.UNICODE)
+    if not words:
+        return ""
+    return " OR ".join(f'"{word}"' for word in words[:20])

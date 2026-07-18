@@ -579,7 +579,9 @@ export function ChatWorkspace() {
       void Promise.all([loadConversation(conversation.id), loadMessages(conversation.id)]).catch(
         () => undefined
       );
-    }, 4_000);
+    // Handoff polling is deliberately conservative so multiple open sessions
+    // do not exhaust the shared development rate limit.
+    }, 8_000);
 
     return () => window.clearInterval(intervalId);
   }, [accessToken, conversation, loadConversation, loadMessages]);

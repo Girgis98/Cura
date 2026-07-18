@@ -35,7 +35,7 @@ from app.observability.metrics import (
 from app.providers.adapters import (
     GeminiAdapter,
     InfinityAdapter,
-    NativeHuggingFaceEmbeddingAdapter,
+    NativeHuggingFaceRuntimeAdapter,
     OllamaAdapter,
     OpenAICompatibleAdapter,
 )
@@ -366,8 +366,14 @@ def adapter_for_connection(
     if provider_type is ProviderType.HUGGING_FACE_LOCAL:
         connection_settings = connection.connection_settings_json or {}
         device = connection_settings.get("device")
-        return NativeHuggingFaceEmbeddingAdapter(
-            default_model=active_settings.local_embedding_model,
+        configured_model = connection_settings.get("model_id")
+        default_model = (
+            configured_model
+            if isinstance(configured_model, str) and configured_model.strip()
+            else active_settings.local_embedding_model
+        )
+        return NativeHuggingFaceRuntimeAdapter(
+            default_model=default_model,
             default_max_input_tokens=active_settings.local_embedding_max_input_tokens,
             device=device if isinstance(device, str) and device else None,
         )
@@ -560,6 +566,27 @@ def create_model_profile(
     if connection.status != ProviderConnectionStatus.VALID:
         raise ProviderConfigurationError(
             "Validate the provider connection before assigning a model"
+        )
+    model = session.scalar(
+        select(ProviderModelRecord).where(
+            ProviderModelRecord.provider_connection_id == connection.id,
+            ProviderModelRecord.provider_model_id == payload.provider_model_id,
+        )
+    )
+    if model is None:
+        raise ProviderConfigurationError(
+            "Discover the selected model on this connection before creating a profile"
+        )
+    if model.status != "validated":
+        raise ProviderConfigurationError("Validate the selected model before creating a profile")
+    required_capability = {
+        ModelProfileRole.GENERATION: "chat",
+        ModelProfileRole.EMBEDDINGS: "embeddings",
+        ModelProfileRole.RERANKING: "reranking",
+    }.get(role)
+    if required_capability and model.capabilities_json.get(required_capability) is not True:
+        raise ProviderConfigurationError(
+            f"The selected model has not been validated for {role.value}"
         )
     profile = ModelProfile(
         name=payload.name,

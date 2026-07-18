@@ -96,6 +96,36 @@ export interface ProviderModelsResponse {
   items: ProviderModel[];
 }
 
+export type ConfigurableProfileRole = "generation" | "embeddings" | "reranking";
+
+export interface LocalDiscoveredModel {
+  provider_type: string;
+  provider_display_name: string;
+  provider_model_id: string;
+  display_name: string;
+  capabilities: ModelCapabilities;
+  context_window: number | null;
+  embedding_dimensions: number | null;
+  source: "runtime" | "catalog";
+  installed: boolean | null;
+}
+
+export interface LocalProviderDiscoveryItem {
+  provider_type: string;
+  display_name: string;
+  base_url: string | null;
+  framework: "huggingface" | "vllm" | "ollama" | "infinity";
+  source: "runtime" | "catalog";
+  roles: ProviderRole[];
+  status: "available" | "unavailable";
+  error: string | null;
+  models: LocalDiscoveredModel[];
+}
+
+export interface LocalProviderDiscoveryResponse {
+  items: LocalProviderDiscoveryItem[];
+}
+
 export interface ModelProfileListResponse {
   items: ModelProfile[];
 }

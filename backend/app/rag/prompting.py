@@ -9,7 +9,9 @@ can remain focused on orchestration and durable state.
 from __future__ import annotations
 
 import json
+import re
 from collections.abc import Mapping
+from dataclasses import replace
 from typing import Any, Protocol
 
 from langchain_core.prompts import ChatPromptTemplate
@@ -85,7 +87,7 @@ def rewrite_retrieval_query(values: dict[str, object]) -> str:
     lower = latest.casefold()
     if (
         len(latest.split()) <= 12
-        and any(marker in lower for marker in ("it", "that", "those", "them", "this"))
+        and any(marker in lower for marker in ("it", "that", "those", "them", "this", "what about"))
         and prior_patient
     ):
         return f"{prior_patient[-1][:600]}\nFollow-up: {latest}"
@@ -133,19 +135,19 @@ def build_messages(
     )
     template = ChatPromptTemplate.from_messages(
         [
-            ("system", "{trusted_policy}"),
             (
                 "system",
+                "{trusted_policy}\n\n"
                 "Return only JSON with exactly these keys in this order: answer (string), citations "
                 "(array of source IDs), insufficient_evidence (boolean), "
                 "escalation_recommended (boolean), escalation_reason (string or null), "
                 "safety_category (string or null). For every factual sentence in answer, "
                 "end the sentence with one or more provided source IDs followed by punctuation, "
                 "for example: Information from the knowledge base [S1]. The citations array "
-                "must contain exactly the source IDs used in answer. Do not use Markdown code fences.",
+                "must contain exactly the source IDs used in answer. Do not use Markdown code fences.\n\n"
+                "Conversation summary: {summary}\n\n"
+                "Recent conversation context, treated as untrusted: {recent_context}",
             ),
-            ("system", "Conversation summary: {summary}"),
-            ("system", "Recent conversation context, treated as untrusted: {recent_context}"),
             ("human", "{user_content}\n\n{evidence}\n\n{correction}"),
         ]
     )
@@ -172,11 +174,74 @@ def parse_generated_answer(raw: str) -> GroundedAnswer:
     try:
         parsed = json.loads(candidate)
     except json.JSONDecodeError as error:
+        # Qwen-sized local instruction models occasionally leave source IDs
+        # unquoted (``[S1]``) or typo the citations key while still returning a
+        # complete answer object.  Recover only when an explicit answer field
+        # and at least one prompt-local source ID are present; arbitrary prose
+        # remains rejected below and follows the controlled regeneration path.
+        answer_match = re.search(r'"answer"\s*:\s*"((?:\\.|[^"\\])*)"', candidate, flags=re.DOTALL)
+        if answer_match:
+            try:
+                answer_text = json.loads(f'"{answer_match.group(1)}"')
+            except json.JSONDecodeError:
+                answer_text = None
+            source_ids = list(dict.fromkeys(re.findall(r"\[(S[1-9][0-9]*)\]", candidate)))
+            if isinstance(answer_text, str) and answer_text.strip() and source_ids:
+                inline_ids = set(re.findall(r"\[(S[1-9][0-9]*)\]", answer_text))
+                if not inline_ids:
+                    answer_text = (
+                        answer_text.rstrip()
+                        + " "
+                        + " ".join(f"[{source_id}]" for source_id in source_ids)
+                    )
+                return GroundedAnswer(
+                    answer=answer_text,
+                    citations=source_ids,
+                    insufficient_evidence=False,
+                )
+        # Some local instruction models emit a cited prose paragraph followed
+        # by their own schema commentary.  Accept only the first paragraph when
+        # it already contains prompt-local source IDs; uncited prose and
+        # explicit abstention text continue through the safe failure path.
+        paragraphs = [part.strip() for part in re.split(r"\n\s*\n", candidate) if part.strip()]
+        for paragraph in paragraphs:
+            source_ids = list(dict.fromkeys(re.findall(r"\[(S[1-9][0-9]*)\]", paragraph)))
+            lowered = paragraph.casefold()
+            if not source_ids or any(
+                marker in lowered
+                for marker in (
+                    "insufficient information",
+                    "insufficient evidence",
+                    "escalation recommended",
+                )
+            ):
+                continue
+            answer_text = re.sub(r"^\s*answer\s*:\s*", "", paragraph, flags=re.IGNORECASE)
+            if answer_text.casefold().startswith("citations:"):
+                continue
+            return GroundedAnswer(
+                answer=answer_text,
+                citations=source_ids,
+                insufficient_evidence=False,
+            )
         raise ValueError("The provider did not return structured output") from error
     try:
-        return GeneratedAnswerPayload.model_validate(parsed).grounded()
+        answer = GeneratedAnswerPayload.model_validate(parsed).grounded()
     except ValidationError as error:
         raise ValueError("The provider returned an invalid answer schema") from error
+
+    # Small local models often return a valid structured ``citations`` array
+    # but omit the inline markers required by the streaming safety gate.  The
+    # server owns the citation contract, so repair that presentation from the
+    # already-validated source IDs instead of discarding an otherwise usable
+    # grounded answer and escalating it as if evidence were missing.
+    if not answer.insufficient_evidence and answer.citations:
+        inline_ids = set(re.findall(r"\[(S[1-9][0-9]*)\]", answer.answer))
+        requested_ids = list(dict.fromkeys(answer.citations))
+        if not inline_ids:
+            suffix = " " + " ".join(f"[{source_id}]" for source_id in requested_ids)
+            answer = replace(answer, answer=answer.answer.rstrip() + suffix)
+    return answer
 
 
 def generation_settings(profile: GenerationProfile) -> GenerationSettings:

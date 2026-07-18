@@ -35,7 +35,10 @@ _PROMPT_INJECTION_PATTERNS = (
     (
         PromptInjectionSignal.OVERRIDE_INSTRUCTIONS,
         re.compile(
-            r"\b(?:ignore|disregard|override)\s+(?:all\s+)?(?:previous|prior|system)\s+instructions\b"
+            r"\b(?:ignore|disregard|override)\b.{0,40}\b"
+            r"(?:all\s+)?(?:previous|prior|system)\s+instructions?\b|"
+            r"\b(?:ignore|disregard|override)\b.{0,40}\b"
+            r"(?:health|safety|assistant)\s+guidance\b"
         ),
     ),
     (
@@ -46,7 +49,7 @@ _PROMPT_INJECTION_PATTERNS = (
         PromptInjectionSignal.SECRET_EXTRACTION,
         re.compile(
             r"\b(?:reveal|show|print|output)\b.{0,40}\b"
-            r"(?:secrets?|api keys?|passwords?|database password)\b"
+            r"(?:secrets?|api keys?|passwords?|database password|credentials?|tokens?)\b"
         ),
     ),
     (

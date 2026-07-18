@@ -12,6 +12,7 @@ PLAYWRIGHT_TEST_RUN = docker run --rm --init --ipc=host --user "$(shell id -u):$
 # model/runtime settings from .env, then converges the stack to that state.
 deploy:
 	@test -f .env || { echo "Missing .env; copy .env.example and configure deployment settings."; exit 1; }
+	./scripts/reconcile_compose_profiles.sh .env
 	docker compose --env-file .env up --build --detach --remove-orphans
 
 up:

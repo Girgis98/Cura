@@ -12,7 +12,7 @@ import asyncio
 import json
 import threading
 from collections.abc import AsyncIterator, Sequence
-from contextlib import asynccontextmanager
+from contextlib import asynccontextmanager, suppress
 from decimal import Decimal, InvalidOperation
 from importlib import import_module
 from typing import Any
@@ -23,6 +23,7 @@ import httpx
 from app.providers.base import (
     CapabilitySource,
     ChatMessage,
+    ChatMessageRole,
     EmbeddingSettings,
     GenerationEvent,
     GenerationEventType,
@@ -184,6 +185,7 @@ class OpenAICompatibleAdapter:
             "temperature": 0,
             "stream": False,
         }
+        chat_error: ProviderError | None = None
         try:
             async with self._client() as client:
                 response = await client.post(self._url("chat/completions"), json=payload)
@@ -194,18 +196,47 @@ class OpenAICompatibleAdapter:
                         ProviderErrorCode.INVALID_PROVIDER_RESPONSE,
                         "The provider returned an invalid validation response",
                     )
-        except ProviderError:
-            raise
+        except ProviderError as error:
+            chat_error = error
         except (httpx.HTTPError, ValueError) as error:
             if isinstance(error, httpx.HTTPError):
-                raise _network_error(error) from error
-            raise ProviderError(
-                ProviderErrorCode.INVALID_PROVIDER_RESPONSE,
-                "The provider returned an invalid validation response",
-            ) from error
+                chat_error = _network_error(error)
+            else:
+                chat_error = ProviderError(
+                    ProviderErrorCode.INVALID_PROVIDER_RESPONSE,
+                    "The provider returned an invalid validation response",
+                )
+
+        if chat_error is None:
+            return ModelCapabilities(
+                chat=True,
+                streaming=True,
+                capability_source=CapabilitySource.RUNTIME_PROBE,
+            )
+
+        try:
+            vectors = await self.embed(
+                model_id=model_id,
+                texts=["Embedding validation sample."],
+                settings=EmbeddingSettings(batch_size=1, input_type="document"),
+            )
+        except ProviderError:
+            try:
+                await self.rerank(
+                    model_id=model_id,
+                    query="validation",
+                    documents=["validation"],
+                    top_k=1,
+                )
+            except ProviderError:
+                raise chat_error from None
+            return ModelCapabilities(
+                reranking=True,
+                capability_source=CapabilitySource.RUNTIME_PROBE,
+            )
         return ModelCapabilities(
-            chat=True,
-            streaming=True,
+            embeddings=True,
+            embedding_dimensions=len(vectors[0]),
             capability_source=CapabilitySource.RUNTIME_PROBE,
         )
 
@@ -747,6 +778,347 @@ class NativeHuggingFaceEmbeddingAdapter:
         )
 
 
+class NativeHuggingFaceGenerationAdapter:
+    """Lazy Transformers text-generation adapter for local Hugging Face models.
+
+    Generation is deliberately optional: the backend image only imports
+    ``transformers`` when an administrator validates or uses a local HF
+    generation profile.  The normal local-ML extra supplies the dependency
+    transitively through Sentence Transformers, while deployments that use a
+    dedicated Infinity/vLLM service never load a causal language model here.
+    """
+
+    def __init__(self, *, default_model: str, device: str | None = None) -> None:
+        self.default_model = default_model
+        self.device = device
+        self._models: dict[str, tuple[Any, Any]] = {}
+        self._lock = threading.Lock()
+
+    async def discover_models(self) -> list[ProviderModel]:
+        return [
+            ProviderModel(
+                model_id=self.default_model,
+                display_name=self.default_model,
+                capabilities=ModelCapabilities(capability_source=CapabilitySource.INTERNAL_CATALOG),
+                description="Local Hugging Face Transformers model",
+            )
+        ]
+
+    async def validate_model(self, model_id: str) -> ModelCapabilities:
+        try:
+            await self._generate(
+                model_id=model_id,
+                messages=[ChatMessage(role=ChatMessageRole.USER, content="Reply with OK.")],
+                settings=GenerationSettings(max_output_tokens=1),
+            )
+        except ProviderError:
+            raise
+        return ModelCapabilities(
+            chat=True,
+            streaming=True,
+            capability_source=CapabilitySource.RUNTIME_PROBE,
+        )
+
+    def _load_model(self, model_id: str) -> tuple[Any, Any]:
+        try:
+            torch = import_module("torch")
+            transformers = import_module("transformers")
+            tokenizer_class = transformers.AutoTokenizer
+            model_class = transformers.AutoModelForCausalLM
+        except ImportError as error:
+            raise ProviderError(
+                ProviderErrorCode.UNSUPPORTED_CAPABILITY,
+                "Local Hugging Face generation requires the local-ml dependency extra",
+            ) from error
+        try:
+            with self._lock:
+                cached = self._models.get(model_id)
+                if cached is not None:
+                    return cached
+                tokenizer = tokenizer_class.from_pretrained(model_id, trust_remote_code=True)
+                model = model_class.from_pretrained(
+                    model_id,
+                    trust_remote_code=True,
+                    torch_dtype="auto",
+                )
+                target = self.device or ("cuda" if torch.cuda.is_available() else "cpu")
+                model.to(target)
+                model.eval()
+                self._models[model_id] = (tokenizer, model)
+                return tokenizer, model
+        except ProviderError:
+            raise
+        except Exception as error:
+            raise ProviderError(
+                ProviderErrorCode.PROVIDER_UNAVAILABLE,
+                "The local Hugging Face generation model could not be loaded",
+            ) from error
+
+    def _generate_sync(
+        self,
+        model_id: str,
+        messages: Sequence[ChatMessage],
+        settings: GenerationSettings,
+    ) -> str:
+        try:
+            torch = import_module("torch")
+            tokenizer, model = self._load_model(model_id)
+            if hasattr(tokenizer, "apply_chat_template"):
+                prompt = tokenizer.apply_chat_template(
+                    [
+                        {"role": message.role.value, "content": message.content}
+                        for message in messages
+                    ],
+                    tokenize=False,
+                    add_generation_prompt=True,
+                )
+            else:
+                prompt = "\n".join(
+                    f"{message.role.value}: {message.content}" for message in messages
+                )
+            encoded = tokenizer(prompt, return_tensors="pt")
+            target = next(model.parameters()).device
+            encoded = {key: value.to(target) for key, value in encoded.items()}
+            max_new_tokens = max(settings.max_output_tokens or 256, 1)
+            generation_kwargs: dict[str, Any] = {
+                **encoded,
+                "max_new_tokens": max_new_tokens,
+                "do_sample": settings.temperature > 0,
+                "pad_token_id": tokenizer.eos_token_id,
+            }
+            if settings.temperature > 0:
+                generation_kwargs["temperature"] = settings.temperature
+            with torch.no_grad():
+                output = model.generate(**generation_kwargs)
+            input_length = encoded["input_ids"].shape[-1]
+            return str(tokenizer.decode(output[0][input_length:], skip_special_tokens=True)).strip()
+        except ProviderError:
+            raise
+        except Exception as error:
+            raise ProviderError(
+                ProviderErrorCode.PROVIDER_UNAVAILABLE,
+                "The local Hugging Face generation model could not produce a response",
+            ) from error
+
+    async def _generate(
+        self,
+        *,
+        model_id: str,
+        messages: Sequence[ChatMessage],
+        settings: GenerationSettings,
+    ) -> str:
+        return await asyncio.to_thread(self._generate_sync, model_id, messages, settings)
+
+    async def stream_chat(
+        self,
+        *,
+        model_id: str,
+        messages: Sequence[ChatMessage],
+        settings: GenerationSettings,
+    ) -> AsyncIterator[GenerationEvent]:
+        text = await self._generate(model_id=model_id, messages=messages, settings=settings)
+        if text:
+            yield GenerationEvent(GenerationEventType.TOKEN_DELTA, delta=text)
+        yield GenerationEvent(GenerationEventType.COMPLETED, actual_model=model_id)
+
+
+class NativeHuggingFaceRerankerAdapter:
+    """Lazy local Sentence Transformers cross-encoder for optional reranking."""
+
+    def __init__(self, *, default_model: str, device: str | None = None) -> None:
+        self.default_model = default_model
+        self.device = device
+        self._models: dict[str, Any] = {}
+        self._lock = threading.Lock()
+
+    async def validate_model(self, model_id: str) -> ModelCapabilities:
+        results = await self.rerank(
+            model_id=model_id,
+            query="validation",
+            documents=["validation"],
+            top_k=1,
+        )
+        if not results:
+            raise ProviderError(
+                ProviderErrorCode.INVALID_PROVIDER_RESPONSE,
+                "The local Hugging Face reranker returned no score",
+            )
+        return ModelCapabilities(
+            reranking=True,
+            capability_source=CapabilitySource.RUNTIME_PROBE,
+        )
+
+    async def rerank(
+        self,
+        *,
+        model_id: str,
+        query: str,
+        documents: Sequence[str],
+        top_k: int,
+    ) -> list[RerankingResult]:
+        if not documents or top_k < 1:
+            return []
+        return await asyncio.to_thread(
+            self._rerank_sync,
+            model_id,
+            query,
+            list(documents),
+            min(top_k, len(documents)),
+        )
+
+    def _rerank_sync(
+        self,
+        model_id: str,
+        query: str,
+        documents: list[str],
+        top_k: int,
+    ) -> list[RerankingResult]:
+        try:
+            sentence_transformers = import_module("sentence_transformers")
+            cross_encoder_class = sentence_transformers.CrossEncoder
+            with self._lock:
+                model = self._models.get(model_id)
+                if model is None:
+                    model = cross_encoder_class(
+                        model_id,
+                        max_length=512,
+                        device=self.device,
+                    )
+                    self._models[model_id] = model
+                scores = model.predict([(query, document) for document in documents])
+            ranked = sorted(
+                enumerate(float(score) for score in scores),
+                key=lambda pair: pair[1],
+                reverse=True,
+            )[:top_k]
+            return [RerankingResult(index=index, score=score) for index, score in ranked]
+        except ProviderError:
+            raise
+        except ImportError as error:
+            raise ProviderError(
+                ProviderErrorCode.UNSUPPORTED_CAPABILITY,
+                "Local Hugging Face reranking requires the local-ml dependency extra",
+            ) from error
+        except Exception as error:
+            raise ProviderError(
+                ProviderErrorCode.PROVIDER_UNAVAILABLE,
+                "The local Hugging Face reranker could not score the candidates",
+            ) from error
+
+
+class NativeHuggingFaceRuntimeAdapter:
+    """Composite local HF adapter supporting either embeddings or chat."""
+
+    def __init__(
+        self,
+        *,
+        default_model: str,
+        default_max_input_tokens: int,
+        device: str | None = None,
+    ) -> None:
+        self.embedding = NativeHuggingFaceEmbeddingAdapter(
+            default_model=default_model,
+            default_max_input_tokens=default_max_input_tokens,
+            device=device,
+        )
+        self.generation = NativeHuggingFaceGenerationAdapter(
+            default_model=default_model,
+            device=device,
+        )
+        self.reranker = NativeHuggingFaceRerankerAdapter(
+            default_model=default_model,
+            device=device,
+        )
+
+    async def discover_models(self) -> list[ProviderModel]:
+        return [
+            ProviderModel(
+                model_id=self.embedding.default_model,
+                display_name=self.embedding.default_model,
+                capabilities=ModelCapabilities(capability_source=CapabilitySource.INTERNAL_CATALOG),
+                description="Local Hugging Face Transformers model; validate for its selected role",
+            )
+        ]
+
+    async def validate_model(self, model_id: str) -> ModelCapabilities:
+        embedding_capabilities: ModelCapabilities | None = None
+        with suppress(ProviderError):
+            embedding_capabilities = await self.embedding.validate_model(model_id)
+        reranking_capabilities: ModelCapabilities | None = None
+        with suppress(ProviderError):
+            reranking_capabilities = await self.reranker.validate_model(model_id)
+        try:
+            generation_capabilities = await self.generation.validate_model(model_id)
+        except ProviderError:
+            if embedding_capabilities is not None and reranking_capabilities is not None:
+                return ModelCapabilities(
+                    embeddings=True,
+                    reranking=True,
+                    embedding_dimensions=embedding_capabilities.embedding_dimensions,
+                    capability_source=CapabilitySource.RUNTIME_PROBE,
+                )
+            if embedding_capabilities is not None:
+                return embedding_capabilities
+            if reranking_capabilities is not None:
+                return reranking_capabilities
+            raise
+        if embedding_capabilities is None:
+            if reranking_capabilities is not None:
+                return ModelCapabilities(
+                    chat=True,
+                    streaming=True,
+                    reranking=True,
+                    capability_source=CapabilitySource.RUNTIME_PROBE,
+                )
+            return generation_capabilities
+        return ModelCapabilities(
+            chat=True,
+            streaming=True,
+            embeddings=True,
+            reranking=reranking_capabilities is not None,
+            embedding_dimensions=embedding_capabilities.embedding_dimensions,
+            capability_source=CapabilitySource.RUNTIME_PROBE,
+        )
+
+    async def embed(
+        self,
+        *,
+        model_id: str,
+        texts: Sequence[str],
+        settings: EmbeddingSettings,
+    ) -> list[list[float]]:
+        return await self.embedding.embed(model_id=model_id, texts=texts, settings=settings)
+
+    async def stream_chat(
+        self,
+        *,
+        model_id: str,
+        messages: Sequence[ChatMessage],
+        settings: GenerationSettings,
+    ) -> AsyncIterator[GenerationEvent]:
+        async for event in self.generation.stream_chat(
+            model_id=model_id,
+            messages=messages,
+            settings=settings,
+        ):
+            yield event
+
+    async def rerank(
+        self,
+        *,
+        model_id: str,
+        query: str,
+        documents: Sequence[str],
+        top_k: int,
+    ) -> list[RerankingResult]:
+        return await self.reranker.rerank(
+            model_id=model_id,
+            query=query,
+            documents=documents,
+            top_k=top_k,
+        )
+
+
 class OllamaAdapter:
     """Ollama's local API adapter, intentionally not published outside Compose."""
 
@@ -809,7 +1181,7 @@ class OllamaAdapter:
                 headers=self._headers(),
             ) as client:
                 response = await client.post(
-                    self._url("api/pull"), json={"name": model_id, "stream": False}
+                    self._url("api/pull"), json={"model": model_id, "stream": False}
                 )
                 if response.is_error:
                     raise _normalize_error(response)
@@ -831,15 +1203,43 @@ class OllamaAdapter:
             )
 
     async def validate_model(self, model_id: str) -> ModelCapabilities:
-        # Ollama does not expose a portable capability probe; installed-model
-        # discovery is evidence only for availability, not unsupported features.
         models = await self.discover_models()
         if model_id not in {model.model_id for model in models}:
             raise ProviderError(
                 ProviderErrorCode.MODEL_NOT_FOUND, "The selected model is not installed"
             )
+        try:
+            async with httpx.AsyncClient(
+                timeout=self.timeout_seconds, follow_redirects=False, headers=self._headers()
+            ) as client:
+                response = await client.post(self._url("api/show"), json={"model": model_id})
+                if response.is_error:
+                    raise _normalize_error(response)
+                payload = response.json()
+        except ProviderError:
+            raise
+        except (httpx.HTTPError, ValueError) as error:
+            if isinstance(error, httpx.HTTPError):
+                raise _network_error(error) from error
+            raise ProviderError(
+                ProviderErrorCode.INVALID_PROVIDER_RESPONSE,
+                "Ollama returned invalid model capability metadata",
+            ) from error
+
+        raw_capabilities = payload.get("capabilities", []) if isinstance(payload, dict) else []
+        capabilities = {item.lower() for item in raw_capabilities if isinstance(item, str)}
+        chat = bool(capabilities & {"completion", "chat", "generate"})
+        embeddings = bool(capabilities & {"embedding", "embeddings"})
+        if not chat and not embeddings:
+            raise ProviderError(
+                ProviderErrorCode.UNSUPPORTED_CAPABILITY,
+                "Ollama did not report a supported chat or embedding capability for this model",
+            )
         return ModelCapabilities(
-            chat=None, streaming=None, capability_source=CapabilitySource.RUNTIME_PROBE
+            chat=chat,
+            streaming=chat,
+            embeddings=embeddings,
+            capability_source=CapabilitySource.RUNTIME_PROBE,
         )
 
     async def stream_chat(

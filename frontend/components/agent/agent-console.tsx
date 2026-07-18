@@ -121,7 +121,10 @@ export function AgentConsole() {
       if (selected) {
         void loadTranscript(selected.id).catch(() => undefined);
       }
-    }, 4_000);
+    // Keep background refresh below the backend's default per-IP request
+    // budget when a patient and representative are open in the same browser.
+    // Manual actions still refresh immediately after mutations.
+    }, 8_000);
     return () => window.clearInterval(intervalId);
   }, [accessToken, loadTranscript, loadWork, selected]);
 
@@ -209,8 +212,18 @@ export function AgentConsole() {
         `/agent/conversations/${selected.id}/${action}`,
         { method: "POST", accessToken, json: { expected_version: selected.version } }
       );
-      setSelected(response.conversation);
-      await Promise.all([loadWork(), loadTranscript(selected.id)]);
+      // The agent transcript endpoint intentionally stops exposing a
+      // conversation once ownership returns to AI.  Clear the staff-side
+      // selection instead of polling the now patient-owned conversation and
+      // turning the expected 403 into a misleading permission error.
+      if (action === "return-to-ai") {
+        setSelected(null);
+        setMessages([]);
+        await loadWork();
+      } else {
+        setSelected(response.conversation);
+        await Promise.all([loadWork(), loadTranscript(selected.id)]);
+      }
     } catch (requestError) {
       setError(isApiError(requestError) ? requestError.message : "Unable to update ownership.");
     } finally {

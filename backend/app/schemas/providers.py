@@ -1,7 +1,7 @@
 from __future__ import annotations
 
 from datetime import datetime
-from typing import Annotated
+from typing import Annotated, Literal
 
 from pydantic import BaseModel, Field, SecretStr, field_validator
 
@@ -125,6 +125,41 @@ class ProviderModelPublic(BaseModel):
 
 class ProviderModelsResponse(BaseModel):
     items: list[ProviderModelPublic]
+
+
+class LocalProviderDiscoveryRequest(BaseModel):
+    source: Literal["runtime", "catalog"] = "runtime"
+    framework: Literal["all", "huggingface", "vllm", "ollama", "infinity"] = "all"
+    role: Literal["generation", "embeddings", "reranking"] | None = None
+    query: Annotated[str | None, Field(max_length=200)] = None
+
+
+class LocalDiscoveredModelPublic(BaseModel):
+    provider_type: str
+    provider_display_name: str
+    provider_model_id: str
+    display_name: str
+    capabilities: ModelCapabilitiesPublic
+    context_window: int | None = None
+    embedding_dimensions: int | None = None
+    source: Literal["runtime", "catalog"] = "runtime"
+    installed: bool | None = None
+
+
+class LocalProviderDiscoveryItem(BaseModel):
+    provider_type: str
+    display_name: str
+    base_url: str | None = None
+    framework: Literal["huggingface", "vllm", "ollama", "infinity"]
+    source: Literal["runtime", "catalog"]
+    roles: list[str]
+    status: Literal["available", "unavailable"]
+    error: str | None = None
+    models: list[LocalDiscoveredModelPublic] = Field(default_factory=list)
+
+
+class LocalProviderDiscoveryResponse(BaseModel):
+    items: list[LocalProviderDiscoveryItem]
 
 
 class OllamaModelPullRequest(BaseModel):

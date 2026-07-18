@@ -155,6 +155,41 @@ const underReviewRequest = {
   updated_at: "2026-01-01T00:00:00Z"
 };
 
+const draftRequestWithDocument = {
+  id: "request-draft-document-e2e",
+  name: "Draft with an attached document",
+  description: "Synthetic request used to verify hydrated attachment state.",
+  requested_visibility: "private",
+  state: "draft",
+  requester_id: "patient-e2e",
+  reviewer_id: null,
+  review_reason: null,
+  knowledge_base_id: null,
+  validation: {},
+  submitted_at: null,
+  reviewed_at: null,
+  created_at: "2026-01-01T00:00:00Z",
+  updated_at: "2026-01-01T00:00:00Z"
+};
+
+const draftRequestDetailWithDocument = {
+  ...draftRequestWithDocument,
+  documents: [
+    {
+      id: "pending-document-e2e",
+      title: "Hypertension handout",
+      filename: "02_hypertension_home_management_handout.pdf",
+      mime_type: "application/pdf",
+      checksum: "e2e-checksum",
+      status: "pending_review",
+      injection_risk_score: 0,
+      failure_reason: null,
+      created_at: "2026-01-01T00:00:00Z"
+    }
+  ],
+  events: []
+};
+
 const managedPatient = {
   ...users.patient,
   status: "active",
@@ -178,12 +213,15 @@ const revokedConversation = {
 type ApiMockOptions = {
   conversations?: object[];
   spaces?: object[];
+  requests?: object[];
+  requestDetails?: Record<string, object>;
 };
 
 async function installApiMocks(page: Page, role: TestRole, options: ApiMockOptions = {}) {
   const user = users[role];
   const conversations = options.conversations ?? [];
   const spaces = options.spaces ?? [publishedKnowledgeBase];
+  const requests = options.requests ?? [];
 
   await page.route("**/api/v1/**", async (route) => {
     const request = route.request();
@@ -271,7 +309,7 @@ async function installApiMocks(page: Page, role: TestRole, options: ApiMockOptio
     if (pathname.endsWith("/knowledge-base-requests/mine")) {
       await route.fulfill({
         contentType: "application/json",
-        body: JSON.stringify({ items: [] })
+        body: JSON.stringify({ items: requests })
       });
       return;
     }
@@ -343,6 +381,18 @@ async function installApiMocks(page: Page, role: TestRole, options: ApiMockOptio
       return;
     }
 
+    const requestDetailMatch = pathname.match(/\/knowledge-base-requests\/([^/]+)$/);
+    if (requestDetailMatch && request.method() === "GET") {
+      const requestDetail = options.requestDetails?.[requestDetailMatch[1]];
+      if (requestDetail) {
+        await route.fulfill({
+          contentType: "application/json",
+          body: JSON.stringify({ request: requestDetail })
+        });
+        return;
+      }
+    }
+
     if (pathname.endsWith(`/knowledge-base-requests/${underReviewRequest.id}`)) {
       await route.fulfill({
         contentType: "application/json",
@@ -361,6 +411,92 @@ async function installApiMocks(page: Page, role: TestRole, options: ApiMockOptio
       await route.fulfill({
         contentType: "application/json",
         body: JSON.stringify(providerCatalog)
+      });
+      return;
+    }
+
+    if (pathname.endsWith("/provider-connections/test") && request.method() === "POST") {
+      await route.fulfill({
+        contentType: "application/json",
+        body: JSON.stringify({
+          items: [
+            {
+              id: "test-model-e2e",
+              provider_model_id: "test-chat-model",
+              display_name: "Test chat model",
+              capabilities: {
+                chat: true,
+                streaming: true,
+                embeddings: null,
+                reranking: null,
+                structured_output: true,
+                tool_calling: null,
+                vision: null,
+                context_window: 4096,
+                max_output_tokens: 800,
+                embedding_dimensions: null,
+                input_cost_per_million: null,
+                output_cost_per_million: null,
+                capability_source: "provider_metadata",
+                last_verified_at: null
+              },
+              context_window: 4096,
+              embedding_dimensions: null,
+              pricing: {},
+              last_validated_at: null,
+              status: "discovered"
+            }
+          ]
+        })
+      });
+      return;
+    }
+
+    if (pathname.endsWith("/provider-connections/local-discovery") && request.method() === "POST") {
+      await route.fulfill({
+        contentType: "application/json",
+        body: JSON.stringify({
+          items: [
+            {
+              provider_type: "infinity",
+              display_name: "Infinity embeddings",
+              base_url: "http://infinity:7997",
+              framework: "infinity",
+              source: "catalog",
+              roles: ["embeddings"],
+              status: "available",
+              error: null,
+              models: [
+                {
+                  provider_type: "infinity",
+                  provider_display_name: "Infinity embeddings",
+                  provider_model_id: "Alibaba-NLP/gte-Qwen2-1.5B-instruct",
+                  display_name: "GTE Qwen",
+                  capabilities: {
+                    chat: null,
+                    streaming: null,
+                    embeddings: true,
+                    reranking: null,
+                    structured_output: null,
+                    tool_calling: null,
+                    vision: null,
+                    context_window: 32000,
+                    max_output_tokens: null,
+                    embedding_dimensions: 1536,
+                    input_cost_per_million: null,
+                    output_cost_per_million: null,
+                    capability_source: "provider_metadata",
+                    last_verified_at: null
+                  },
+                  context_window: 32000,
+                  embedding_dimensions: 1536,
+                  source: "catalog",
+                  installed: false
+                }
+              ]
+            }
+          ]
+        })
       });
       return;
     }
@@ -501,6 +637,21 @@ test("patient can reach a private knowledge-space request from primary navigatio
   await expect(page.getByRole("button", { name: "Save request draft" })).toBeVisible();
 });
 
+test("patient sees attached draft documents after a request-list refresh", async ({ page }) => {
+  await installApiMocks(page, "patient", {
+    requests: [draftRequestWithDocument],
+    requestDetails: { [draftRequestWithDocument.id]: draftRequestDetailWithDocument }
+  });
+  await signIn(page, "patient");
+
+  await page.getByRole("link", { name: "Request a space", exact: true }).click();
+
+  await expect(page.getByRole("heading", { name: draftRequestWithDocument.name })).toBeVisible();
+  await expect(page.getByText("1 document is attached. Review the files, then submit for human review.", { exact: true })).toBeVisible();
+  await expect(page.getByRole("button", { name: "Submit for review" })).toBeVisible();
+  await expect(page.getByText("Add at least one document", { exact: false })).toHaveCount(0);
+});
+
 test("agent can sign in and render the escalation console", async ({ page }) => {
   await installApiMocks(page, "agent");
   await signIn(page, "agent");
@@ -563,15 +714,43 @@ test("admin can review provider persistence and an embedding-index lifecycle", a
 
   await expect(page).toHaveURL(/\/admin\/setup\/providers$/);
   await expect(page.getByRole("heading", { name: "Configure generation and retrieval roles" })).toBeVisible();
+  await expect(page.getByRole("heading", { name: "Where should patient data go?" })).toBeVisible();
+  await expect(page.getByRole("button", { name: /Private local/ })).toBeVisible();
+  await expect(page.locator('button[aria-pressed="true"]')).toHaveCount(1);
+  await expect(page.getByRole("heading", { name: "Ready for patient traffic?" })).toBeVisible();
+  await expect(page.getByRole("link", { name: /1\. Connection/ })).toHaveAttribute("href", "#provider-connection");
+  await expect(page.getByText("What each runtime role controls", { exact: false })).toBeVisible();
+  await page.getByRole("button", { name: /Controlled hybrid/ }).click();
+  await expect(page.getByLabel("Runtime mode")).toHaveValue("hybrid");
+  await page.getByLabel("Runtime mode").selectOption("local");
+  await expect(page.getByRole("button", { name: /Private local/ })).toHaveAttribute("aria-pressed", "true");
+  await page.getByRole("button", { name: /Approved cloud/ }).click();
+  await expect(page.getByLabel("Runtime mode")).toHaveValue("cloud");
   await expect(page.getByText("Embedding index migration", { exact: true })).toBeVisible();
   await expect(page.getByText("Index v2 · text-embedding-3-small", { exact: true })).toBeVisible();
   await expect(page.getByRole("button", { name: "Activate", exact: true })).toBeVisible();
+  await expect(page.getByRole("heading", { name: "Assign each runtime role separately" })).toBeVisible();
+  await expect(page.getByRole("tab", { name: /^generation/ })).toBeVisible();
+  await expect(page.getByRole("tab", { name: /^embeddings/ })).toBeVisible();
+  await expect(page.getByRole("tab", { name: /^reranking/ })).toBeVisible();
+  await expect(page.getByRole("tab", { name: /^generation/ })).toBeEnabled();
+  await expect(page.getByRole("tab", { name: /^embeddings/ })).toBeEnabled();
+  await expect(page.getByRole("tab", { name: /^reranking/ })).toBeEnabled();
+  await page.getByLabel("Local model role").selectOption("embeddings");
+  await page.getByRole("button", { name: "Search catalogs" }).click();
+  await expect(page.getByText("Catalog search found 1 model across 1 framework.", { exact: true })).toBeVisible();
+  await expect(page.getByText("GTE Qwen", { exact: true })).toBeVisible();
   await expect(page.getByText("Saved model profiles", { exact: true })).toBeVisible();
 
   await page.getByLabel("Connection name").fill("OpenRouter E2E");
   await page.getByLabel("API key").fill("not-a-real-secret");
   await page.getByLabel("Application title (optional)").fill("Cura e2e");
   await page.getByLabel("Application URL (optional)").fill("https://e2e.example");
+
+  await page.getByRole("button", { name: "Test", exact: true }).click();
+  await expect(page.getByText("Connection test succeeded. 1 model discovered.", { exact: true })).toBeVisible();
+  await expect(page.getByRole("button", { name: "Save to validate", exact: true })).toBeDisabled();
+  await page.getByLabel("API key").fill("not-a-real-secret");
 
   const saveRequest = page.waitForRequest(
     (request) =>

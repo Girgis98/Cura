@@ -336,10 +336,52 @@ async def test_ollama_pull_requests_an_explicit_model_without_docker_access(
     )
     adapter = OllamaAdapter(base_url="https://provider.test/v1")
 
-    await adapter.pull_model("nomic-embed-text")
+    await adapter.pull_model("hf.co/unsloth/Qwen3.5-0.8B-GGUF:Q4_K_M")
 
     assert route.called
     assert json.loads(route.calls[0].request.content) == {
-        "name": "nomic-embed-text",
+        "model": "hf.co/unsloth/Qwen3.5-0.8B-GGUF:Q4_K_M",
         "stream": False,
     }
+
+
+@pytest.mark.asyncio()
+@respx.mock
+async def test_ollama_validation_reports_model_capabilities(
+    validated_endpoint: None,
+) -> None:
+    respx.get("https://provider.test/v1/api/tags").mock(
+        return_value=Response(200, json={"models": [{"name": "llama3.2"}]})
+    )
+    respx.post("https://provider.test/v1/api/show").mock(
+        return_value=Response(200, json={"capabilities": ["completion"]})
+    )
+    adapter = OllamaAdapter(base_url="https://provider.test/v1")
+
+    capabilities = await adapter.validate_model("llama3.2")
+
+    show_route = respx.calls.last
+    assert show_route is not None
+    assert json.loads(show_route.request.content) == {"model": "llama3.2"}
+    assert capabilities.chat is True
+    assert capabilities.streaming is True
+    assert capabilities.embeddings is False
+
+
+@pytest.mark.asyncio()
+@respx.mock
+async def test_openai_compatible_validation_falls_back_to_embeddings(
+    validated_endpoint: None,
+) -> None:
+    respx.post("https://provider.test/v1/chat/completions").mock(
+        return_value=Response(404, json={"error": {"message": "chat is unsupported"}})
+    )
+    respx.post("https://provider.test/v1/embeddings").mock(
+        return_value=Response(200, json={"data": [{"embedding": [0.1, 0.2, 0.3]}]})
+    )
+    adapter = OpenAICompatibleAdapter(base_url="https://provider.test/v1", api_key="secret-value")
+
+    capabilities = await adapter.validate_model("embedding-model")
+
+    assert capabilities.embeddings is True
+    assert capabilities.embedding_dimensions == 3

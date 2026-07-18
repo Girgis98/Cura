@@ -20,6 +20,7 @@ from app.ingestion.storage import DocumentStorage
 from app.knowledge_bases.service import purge_expired_pending_review_documents
 from app.models.domain import IngestionJob
 from app.observability.tracing import configure_tracing, flush_tracing
+from app.providers.embedding_indexes import finalize_completed_embedding_indexes
 
 logger = structlog.get_logger()
 
@@ -58,6 +59,12 @@ def run_worker(*, settings: Settings | None = None, idle_seconds: float = 1.0) -
                         logger.info("knowledge_base_request.pending_files_purged", count=purged)
                     next_pending_cleanup_at = now + 3_600
                 processed = process_one_job(session, settings=active_settings)
+                finalized_indexes = finalize_completed_embedding_indexes(session)
+                if finalized_indexes:
+                    logger.info(
+                        "embedding_index.reconciled",
+                        count=finalized_indexes,
+                    )
             if not processed:
                 time.sleep(idle_seconds)
     finally:

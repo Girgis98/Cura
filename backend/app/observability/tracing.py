@@ -60,6 +60,7 @@ SAFE_STAGE_ATTRIBUTE_KEYS = frozenset(
         "cura.evidence_label",
         "cura.fallback_used",
         "cura.handoff_state",
+        "cura.intent",
         "cura.outcome",
         "cura.policy_result",
         "cura.prompt_version",

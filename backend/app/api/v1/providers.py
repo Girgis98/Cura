@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 from typing import Annotated
+from uuid import uuid4
 
 from fastapi import APIRouter, Depends, HTTPException, Query, status
 from sqlalchemy import select
@@ -18,11 +19,22 @@ from app.models.domain import (
     ProviderModel,
     RuntimeConfiguration,
 )
+from app.models.enums import DeploymentMode as ModelDeploymentMode
 from app.models.enums import SensitiveDataPolicy
 from app.models.user import User, UserRole
-from app.providers import DEFAULT_PROVIDER_REGISTRY, ProviderError
+from app.providers import DEFAULT_PROVIDER_REGISTRY, ProviderError, ProviderRole, ProviderType
+from app.providers.catalog_search import (
+    CatalogFramework,
+    catalog_frameworks,
+    provider_for_framework,
+    search_catalog,
+)
+from app.providers.catalog_search import (
+    provider_display_name as catalog_provider_display_name,
+)
 from app.providers.embedding_indexes import activate_embedding_index, start_embedding_rebuild
 from app.providers.presentation import (
+    model_capabilities_public,
     model_profile_public,
     provider_connection_public,
     provider_model_public,
@@ -32,6 +44,7 @@ from app.providers.service import (
     ProviderConfigurationError,
     _encrypt_credential,
     activate_runtime_configuration,
+    adapter_for_connection,
     create_connection,
     create_model_profile,
     current_runtime_configuration,
@@ -48,6 +61,10 @@ from app.schemas.providers import (
     EmbeddingIndexPublic,
     EmbeddingIndexRebuildRequest,
     EmbeddingIndexResponse,
+    LocalDiscoveredModelPublic,
+    LocalProviderDiscoveryItem,
+    LocalProviderDiscoveryRequest,
+    LocalProviderDiscoveryResponse,
     ModelProfileCreate,
     ModelProfileListResponse,
     ModelProfilePatch,
@@ -111,7 +128,30 @@ def _embedding_index_public(index: EmbeddingIndex) -> EmbeddingIndexPublic:
     )
 
 
-def _connection_fields(keys: tuple[str, ...]) -> list[ProviderFormFieldPublic]:
+_DEFAULT_LOCAL_ENDPOINTS: dict[ProviderType, str] = {
+    ProviderType.OLLAMA: "http://ollama:11434",
+    ProviderType.INFINITY: "http://infinity:7997",
+    ProviderType.VLLM: "http://vllm-chat:8000/v1",
+}
+
+_VLLM_ROLE_ENDPOINTS = {
+    "generation": "http://vllm-chat:8000/v1",
+    "embeddings": "http://vllm-embeddings:8000/v1",
+    "reranking": "http://vllm-reranker:8000/v1",
+}
+
+_LOCAL_FRAMEWORK_BY_PROVIDER: dict[ProviderType, CatalogFramework] = {
+    ProviderType.HUGGING_FACE_LOCAL: "huggingface",
+    ProviderType.INFINITY: "infinity",
+    ProviderType.OLLAMA: "ollama",
+    ProviderType.VLLM: "vllm",
+}
+
+
+def _connection_fields(
+    provider_type: ProviderType,
+    keys: tuple[str, ...],
+) -> list[ProviderFormFieldPublic]:
     labels = {
         "api_key": "API key",
         "bearer_token": "Bearer token",
@@ -123,7 +163,27 @@ def _connection_fields(keys: tuple[str, ...]) -> list[ProviderFormFieldPublic]:
         "application_url": "Application URL",
         "account_id": "Account ID",
         "api_token": "API token",
+        "model_id": "Default local model ID",
     }
+    local_credential = provider_type in {
+        ProviderType.OLLAMA,
+        ProviderType.VLLM,
+    }
+    optional_keys = {"base_url", "application_title", "application_url", "device", "model_id"}
+
+    def field_help(key: str) -> str | None:
+        if key == "base_url":
+            return {
+                ProviderType.OLLAMA: "Optional; defaults to the internal Ollama service.",
+                ProviderType.INFINITY: "Optional; defaults to the internal Infinity service using the configured embedding model.",
+                ProviderType.VLLM: "Defaults to chat. Use vllm-embeddings or vllm-reranker for separate role connections.",
+            }.get(provider_type)
+        if key == "device":
+            return "Optional local device override, for example cuda or cpu."
+        if key == "model_id":
+            return "Optional Hugging Face model ID. Search the public catalog above to choose one."
+        return None
+
     return [
         ProviderFormFieldPublic(
             key=key,
@@ -133,9 +193,13 @@ def _connection_fields(keys: tuple[str, ...]) -> list[ProviderFormFieldPublic]:
             else "url"
             if "url" in key or key == "endpoint"
             else "text",
-            required=key not in {"base_url", "application_title", "application_url"},
+            required=key not in optional_keys
+            and not (local_credential and key in {"api_key", "bearer_token"}),
             secret=key in {"api_key", "bearer_token", "api_token"},
-            help_text=None,
+            help_text=field_help(key),
+            default_value=_DEFAULT_LOCAL_ENDPOINTS.get(provider_type)
+            if key == "base_url"
+            else None,
         )
         for key in keys
     ]
@@ -154,7 +218,10 @@ def provider_catalog(current_user: AdminOnly) -> ProviderCatalogResponse:
                 access_tier=descriptor.access_tier.value,
                 sensitive_data_policy=descriptor.default_sensitive_data_policy.value,
                 roles=sorted(role.value for role in descriptor.roles),
-                connection_fields=_connection_fields(descriptor.connection_fields),
+                connection_fields=_connection_fields(
+                    descriptor.provider_type,
+                    descriptor.connection_fields,
+                ),
             )
             for descriptor in DEFAULT_PROVIDER_REGISTRY.list()
             if (
@@ -172,9 +239,16 @@ async def test_provider_connection(
     session: DbSession,
 ) -> ProviderModelsResponse:
     try:
+        # The test request is rolled back below, but PostgreSQL still enforces
+        # the connection-name uniqueness constraint during the transaction.
+        # Give the transient record an internal-only suffix so testing an
+        # already-saved connection cannot fail with a duplicate-name error.
+        temporary_payload = payload.model_copy(
+            update={"name": f"{payload.name} [connection-test-{uuid4().hex[:8]}]"}
+        )
         temporary = create_connection(
             session,
-            payload=payload,
+            payload=temporary_payload,
             actor=current_user,
             settings=get_settings(),
         )
@@ -184,6 +258,191 @@ async def test_provider_connection(
         raise _provider_error(error) from error
     session.rollback()
     return ProviderModelsResponse(items=[provider_model_public(model) for model in models])
+
+
+@router.post(
+    "/provider-connections/local-discovery",
+    response_model=LocalProviderDiscoveryResponse,
+)
+async def discover_local_provider_models(
+    payload: LocalProviderDiscoveryRequest,
+    current_user: AdminOnly,
+) -> LocalProviderDiscoveryResponse:
+    """Search enabled local runtimes or public framework catalogs.
+
+    This is intentionally read-only. Runtime mode probes operator-approved
+    Compose services; catalog mode queries fixed public framework catalogs.
+    A candidate still must be saved, discovered, and capability-validated on a
+    durable connection before it can become a runtime profile.
+    """
+
+    del current_user
+    settings = get_settings()
+    requested_role = payload.role
+    query = payload.query.strip().casefold() if payload.query else ""
+    if payload.source == "catalog":
+        role = ProviderRole(requested_role or "generation")
+        catalog_items: list[LocalProviderDiscoveryItem] = []
+        for framework in catalog_frameworks(payload.framework):
+            provider_type = provider_for_framework(framework)
+            if provider_type.value not in settings.parsed_local_runtime_allowlist:
+                continue
+            descriptor = DEFAULT_PROVIDER_REGISTRY.get(provider_type)
+            if role not in descriptor.roles:
+                continue
+            display_name = catalog_provider_display_name(provider_type, role)
+            try:
+                _, models = await search_catalog(
+                    framework=framework,
+                    role=role,
+                    query=query,
+                )
+                catalog_items.append(
+                    LocalProviderDiscoveryItem(
+                        provider_type=provider_type.value,
+                        display_name=display_name,
+                        base_url=(
+                            _VLLM_ROLE_ENDPOINTS[role.value]
+                            if provider_type is ProviderType.VLLM
+                            else _DEFAULT_LOCAL_ENDPOINTS.get(provider_type)
+                        ),
+                        framework=framework,
+                        source="catalog",
+                        roles=[role.value],
+                        status="available",
+                        models=[
+                            LocalDiscoveredModelPublic(
+                                provider_type=provider_type.value,
+                                provider_display_name=display_name,
+                                provider_model_id=model.model_id,
+                                display_name=model.display_name,
+                                capabilities=model_capabilities_public(model.capabilities),
+                                context_window=model.capabilities.context_window,
+                                embedding_dimensions=model.capabilities.embedding_dimensions,
+                                source="catalog",
+                                installed=False,
+                            )
+                            for model in models
+                        ],
+                    )
+                )
+            except Exception:
+                catalog_items.append(
+                    LocalProviderDiscoveryItem(
+                        provider_type=provider_type.value,
+                        display_name=display_name,
+                        base_url=(
+                            _VLLM_ROLE_ENDPOINTS[role.value]
+                            if provider_type is ProviderType.VLLM
+                            else _DEFAULT_LOCAL_ENDPOINTS.get(provider_type)
+                        ),
+                        framework=framework,
+                        source="catalog",
+                        roles=[role.value],
+                        status="unavailable",
+                        error="The selected remote model catalog is unavailable.",
+                    )
+                )
+        return LocalProviderDiscoveryResponse(items=catalog_items)
+    items: list[LocalProviderDiscoveryItem] = []
+    for descriptor in DEFAULT_PROVIDER_REGISTRY.list():
+        if (
+            not descriptor.is_local
+            or descriptor.provider_type.value not in settings.parsed_local_runtime_allowlist
+        ):
+            continue
+        if requested_role and requested_role not in {role.value for role in descriptor.roles}:
+            continue
+
+        targets = [
+            (
+                descriptor.provider_type.value,
+                descriptor.display_name,
+                _DEFAULT_LOCAL_ENDPOINTS.get(descriptor.provider_type),
+            )
+        ]
+        if descriptor.provider_type is ProviderType.VLLM:
+            targets = [
+                (
+                    descriptor.provider_type.value,
+                    f"{descriptor.display_name} · {requested_role or role}",
+                    _VLLM_ROLE_ENDPOINTS[role],
+                )
+                for role in ([requested_role] if requested_role else list(_VLLM_ROLE_ENDPOINTS))
+            ]
+
+        for target_type, display_name, base_url in targets:
+            connection = ProviderConnection(
+                name=f"local-discovery-{uuid4().hex}",
+                provider_type=target_type,
+                deployment_mode=ModelDeploymentMode.LOCAL,
+                base_url=base_url,
+                connection_settings_json={},
+            )
+            try:
+                adapter = adapter_for_connection(connection, settings=settings)
+                models = await adapter.discover_models()
+                candidates = [
+                    model
+                    for model in models
+                    if (
+                        not query
+                        or query in model.model_id.casefold()
+                        or query in model.display_name.casefold()
+                    )
+                ]
+                items.append(
+                    LocalProviderDiscoveryItem(
+                        provider_type=target_type,
+                        display_name=display_name,
+                        base_url=base_url,
+                        framework=_LOCAL_FRAMEWORK_BY_PROVIDER[descriptor.provider_type],
+                        source="runtime",
+                        roles=sorted(role.value for role in descriptor.roles),
+                        status="available",
+                        models=[
+                            LocalDiscoveredModelPublic(
+                                provider_type=target_type,
+                                provider_display_name=display_name,
+                                provider_model_id=model.model_id,
+                                display_name=model.display_name,
+                                capabilities=model_capabilities_public(model.capabilities),
+                                context_window=model.capabilities.context_window,
+                                embedding_dimensions=model.capabilities.embedding_dimensions,
+                                source="runtime",
+                                installed=True,
+                            )
+                            for model in candidates
+                        ],
+                    )
+                )
+            except ProviderError as error:
+                items.append(
+                    LocalProviderDiscoveryItem(
+                        provider_type=target_type,
+                        display_name=display_name,
+                        base_url=base_url,
+                        framework=_LOCAL_FRAMEWORK_BY_PROVIDER[descriptor.provider_type],
+                        source="runtime",
+                        roles=sorted(role.value for role in descriptor.roles),
+                        status="unavailable",
+                        error=str(error),
+                    )
+                )
+            except Exception:
+                items.append(
+                    LocalProviderDiscoveryItem(
+                        provider_type=target_type,
+                        display_name=display_name,
+                        base_url=base_url,
+                        framework=_LOCAL_FRAMEWORK_BY_PROVIDER[descriptor.provider_type],
+                        source="runtime",
+                        roles=sorted(role.value for role in descriptor.roles),
+                        status="unavailable",
+                        error="Unable to reach this local runtime.",
+                    )
+                )
+    return LocalProviderDiscoveryResponse(items=items)
 
 
 @router.post(
@@ -389,7 +648,7 @@ def list_connection_models(
 
 
 @router.post(
-    "/provider-connections/{connection_id}/models/{model_id}/validate",
+    "/provider-connections/{connection_id}/models/{model_id:path}/validate",
     response_model=ModelValidationResponse,
 )
 async def validate_connection_model(

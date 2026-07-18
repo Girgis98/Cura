@@ -154,11 +154,11 @@ CATALOG_DESCRIPTORS: tuple[ProviderDescriptor, ...] = (
     ),
     _descriptor(
         ProviderType.HUGGING_FACE_LOCAL,
-        "Hugging Face local embeddings",
+        "Hugging Face Transformers · local",
         ProviderIntegrationFamily.SPECIAL,
-        _EMBEDDINGS,
+        _LOCAL_ALL,
         AccessTier.LOCAL,
-        ("device",),
+        ("device", "model_id"),
         is_local=True,
     ),
     _descriptor(

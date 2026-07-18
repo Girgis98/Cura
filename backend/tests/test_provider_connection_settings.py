@@ -5,9 +5,16 @@ from types import SimpleNamespace
 from typing import cast
 
 import pytest
-from app.api.v1.providers import provider_catalog
+from app.api.v1.providers import discover_local_provider_models, provider_catalog
 from app.core.config import Settings
 from app.providers.adapters import InfinityAdapter
+from app.providers.base import (
+    CapabilitySource,
+    ModelCapabilities,
+    ProviderModel,
+    ProviderRole,
+    ProviderType,
+)
 from app.providers.registry import DEFAULT_PROVIDER_REGISTRY
 from app.providers.service import (
     ProviderConfigurationError,
@@ -15,6 +22,7 @@ from app.providers.service import (
     assert_local_provider_enabled,
     normalize_connection_settings,
 )
+from app.schemas.providers import LocalProviderDiscoveryRequest
 from app.security.ssrf import ValidatedEndpoint
 
 
@@ -86,6 +94,109 @@ def test_provider_catalog_hides_local_runtimes_disabled_by_deployment(
     assert "infinity" not in provider_types
     assert "vllm" not in provider_types
     assert "hugging_face_local" not in provider_types
+
+
+def test_local_provider_catalog_exposes_internal_defaults_without_required_tokens(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    monkeypatch.setattr(
+        "app.api.v1.providers.get_settings",
+        lambda: Settings(local_runtime_allowlist="ollama,infinity,vllm,hugging_face_local"),
+    )
+    catalog = provider_catalog(cast(object, None))
+    by_type = {item.provider_type: item for item in catalog.items}
+
+    ollama_fields = {field.key: field for field in by_type["ollama"].connection_fields}
+    vllm_fields = {field.key: field for field in by_type["vllm"].connection_fields}
+    infinity_fields = {field.key: field for field in by_type["infinity"].connection_fields}
+
+    assert ollama_fields["api_key"].required is False
+    assert ollama_fields["base_url"].default_value == "http://ollama:11434"
+    assert vllm_fields["bearer_token"].required is False
+    assert "vllm-embeddings" in str(vllm_fields["base_url"].help_text)
+    assert infinity_fields["base_url"].default_value == "http://infinity:7997"
+
+
+@pytest.mark.asyncio()
+async def test_local_discovery_searches_role_specific_enabled_runtimes(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    monkeypatch.setattr(
+        "app.api.v1.providers.get_settings",
+        lambda: Settings(local_runtime_allowlist="infinity,vllm"),
+    )
+
+    class FakeAdapter:
+        async def discover_models(self) -> list[ProviderModel]:
+            return [
+                ProviderModel(
+                    model_id="Alibaba-NLP/gte-Qwen2-1.5B-instruct",
+                    display_name="GTE Qwen",
+                    capabilities=ModelCapabilities(
+                        embeddings=True,
+                        capability_source=CapabilitySource.PROVIDER_METADATA,
+                    ),
+                )
+            ]
+
+    monkeypatch.setattr(
+        "app.api.v1.providers.adapter_for_connection", lambda *_args, **_kwargs: FakeAdapter()
+    )
+    response = await discover_local_provider_models(
+        LocalProviderDiscoveryRequest(role="embeddings", query="gte"),
+        cast(object, None),
+    )
+
+    assert [item.display_name for item in response.items] == [
+        "Infinity embeddings",
+        "vLLM · embeddings",
+    ]
+    assert response.items[0].models[0].provider_model_id.endswith("instruct")
+    assert response.items[1].base_url == "http://vllm-embeddings:8000/v1"
+
+
+@pytest.mark.asyncio
+async def test_local_catalog_discovery_searches_selected_framework_without_runtime_models(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    monkeypatch.setattr(
+        "app.api.v1.providers.get_settings",
+        lambda: Settings(local_runtime_allowlist="infinity,vllm"),
+    )
+
+    async def fake_catalog_search(
+        *, framework: str, role: ProviderRole, query: str
+    ) -> tuple[ProviderType, list[ProviderModel]]:
+        assert framework == "vllm"
+        assert role is ProviderRole.GENERATION
+        assert query == "qwen"
+        return ProviderType.VLLM, [
+            ProviderModel(
+                model_id="Qwen/Qwen2.5-1.5B-Instruct",
+                display_name="Qwen/Qwen2.5-1.5B-Instruct",
+                capabilities=ModelCapabilities(
+                    chat=True, capability_source=CapabilitySource.PROVIDER_METADATA
+                ),
+            )
+        ]
+
+    monkeypatch.setattr("app.api.v1.providers.search_catalog", fake_catalog_search)
+    response = await discover_local_provider_models(
+        LocalProviderDiscoveryRequest(
+            source="catalog",
+            framework="vllm",
+            role="generation",
+            query="qwen",
+        ),
+        cast(object, None),
+    )
+
+    assert len(response.items) == 1
+    item = response.items[0]
+    assert item.source == "catalog"
+    assert item.framework == "vllm"
+    assert item.models[0].installed is False
+    assert item.models[0].source == "catalog"
 
 
 def test_infinity_connection_uses_the_native_v2_adapter_and_upgrades_legacy_url(

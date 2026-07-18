@@ -71,6 +71,7 @@ EXPECTED_OPERATIONS: dict[str, frozenset[str]] = {
     "/api/v1/retrieval/test": frozenset({"post"}),
     "/api/v1/providers/catalog": frozenset({"get"}),
     "/api/v1/provider-connections/test": frozenset({"post"}),
+    "/api/v1/provider-connections/local-discovery": frozenset({"post"}),
     "/api/v1/provider-connections": frozenset({"get", "post"}),
     "/api/v1/provider-connections/{connection_id}": frozenset({"get", "patch", "delete"}),
     "/api/v1/provider-connections/{connection_id}/discover-models": frozenset({"post"}),

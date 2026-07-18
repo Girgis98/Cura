@@ -17,7 +17,9 @@ flowchart LR
     API --> AUTH[JWT auth and RBAC]
     AUTH --> CONV[Conversation service]
     CONV --> SAFE[Safety and escalation gate]
-    SAFE -->|AI active| RAG[Grounded RAG workflow]
+    SAFE -->|AI active| INTENT[Small-talk intent gate]
+    INTENT -->|knowledge query| RAG[Grounded RAG workflow]
+    INTENT -->|greeting / goodbye / thanks| REPLY[Static conversational reply]
     SAFE -->|handoff| HANDOFF[Persisted handoff state machine]
 
     RAG --> REWRITE[Contextual query rewrite]
@@ -239,12 +241,18 @@ embedding profile is an alternative, not an automatic fallback.
 ## Deployment and observability
 
 `CURA_LOCAL_RUNTIME_ALLOWLIST` is the application-level deployment boundary
-for Ollama, native Hugging Face embeddings, Infinity, and vLLM. Compose reads
-the matching `COMPOSE_PROFILES` value from `.env` and starts only the enabled
-containerized runtimes alongside the core backend, frontend, PostgreSQL,
-private document volume, and ingestion worker. Native Hugging Face runs inside
-the application image with the `local-ml` extra. The Admin UI cannot start
-containers; it only configures allowlisted services that are already running.
+for Ollama, native Hugging Face, Infinity, and vLLM. Compose reads the matching
+`COMPOSE_PROFILES` value from `.env` and starts only the enabled containerized
+runtimes alongside the core backend, frontend, PostgreSQL, private document
+volume, and ingestion worker. Fixed vLLM role services load their configured
+models during deployment; Ollama starts as a daemon and loads at request time,
+with its model released after the configured keep-alive. Native Hugging Face
+loads lazily inside the application image with the `local-ml` extra. Infinity
+requires a model at process startup and is therefore an explicit alternative
+profile rather than a companion to vLLM. The Admin UI cannot start containers;
+it only configures allowlisted services that are already running. `make deploy`
+reconciles disabled profiles before starting the stack, explicitly removing
+stale model containers that Compose would otherwise leave behind.
 The separate observability overlay adds an internal OTLP collector and
 loopback-bound Prometheus without widening the core network surface.
 

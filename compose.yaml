@@ -35,6 +35,7 @@ services:
       CURA_CORS_ORIGINS: ${CURA_CORS_ORIGINS:-http://localhost:3000,http://127.0.0.1:3000}
       CURA_ALLOWED_HOSTS: ${CURA_ALLOWED_HOSTS:-localhost,127.0.0.1,backend,testserver}
       CURA_DOCUMENT_STORAGE_PATH: /data/documents
+      CURA_CREDENTIAL_ENCRYPTION_KEY: ${CURA_CREDENTIAL_ENCRYPTION_KEY:-}
       CURA_OTLP_ENDPOINT: ${CURA_OTLP_ENDPOINT:-}
       CURA_REVIEW_AGENT_CAN_APPROVE: ${CURA_REVIEW_AGENT_CAN_APPROVE:-false}
       CURA_LOCAL_RUNTIME_ALLOWLIST: ${CURA_LOCAL_RUNTIME_ALLOWLIST:-}
@@ -110,6 +111,11 @@ services:
     profiles: ["ollama"]
     # Docker does not expose NVIDIA devices by default, even on GPU hosts.
     gpus: all
+    environment:
+      # Keep the daemon available, but do not retain a model in VRAM between
+      # requests. Pulling a model stores it on disk; inference loads it lazily.
+      OLLAMA_KEEP_ALIVE: ${OLLAMA_KEEP_ALIVE:-0}
+      OLLAMA_MAX_LOADED_MODELS: ${OLLAMA_MAX_LOADED_MODELS:-1}
     volumes:
       - ollama_data:/root/.ollama
     healthcheck:
@@ -119,8 +125,26 @@ services:
       retries: 6
       start_period: 15s
 
-  # Dedicated opt-in local embeddings. It stays internal to the Compose
-  # network and uses the requested GTE model by default.
+  # Ollama can load a different model at runtime, so the deployment starts
+  # with one small, known-good base model. Admins may pull and select another
+  # model later through the Provider setup API; this job never needs Docker
+  # socket access and is safe to rerun against the persistent Ollama volume.
+  ollama-model-init:
+    image: ollama/ollama:latest
+    profiles: ["ollama"]
+    entrypoint: ["/bin/sh", "-c"]
+    environment:
+      OLLAMA_HOST: http://ollama:11434
+      OLLAMA_DEFAULT_MODEL: ${OLLAMA_DEFAULT_MODEL:-hf.co/unsloth/Qwen3.5-0.8B-GGUF:Q4_K_M}
+    command: ["ollama pull \"$${OLLAMA_DEFAULT_MODEL}\""]
+    depends_on:
+      ollama:
+        condition: service_healthy
+    restart: "no"
+
+  # Dedicated opt-in Infinity embeddings. Infinity requires a model at
+  # process startup, so it is intentionally separate from local-vllm rather
+  # than consuming GPU memory in every deployment that enables vLLM.
   infinity:
     image: michaelf34/infinity:latest
     profiles: ["local-embeddings"]
@@ -163,23 +187,26 @@ services:
       # First-time local model downloads can be several gigabytes.
       start_period: 30m
 
-  # These services are intentionally opt-in: each model role is isolated so a
-  # chat model, embedding model, and cross-encoder do not contend for the same
-  # vLLM process. Their conservative reservations leave space for Infinity and
-  # a subsequently selected Ollama model on a shared GPU. No model-service
-  # ports are published to the host.
+  # These services are intentionally opt-in: each fixed vLLM model role is
+  # isolated and loaded at deployment time because its model cannot be
+  # swapped inside a running process. No model-service ports are published to
+  # the host.
   vllm-chat:
     image: vllm/vllm-openai:latest
     profiles: ["local-vllm"]
     gpus: all
+    depends_on:
+      vllm-reranker:
+        condition: service_healthy
     command:
       [
         "--model",
-        "${VLLM_CHAT_MODEL:-Qwen/Qwen2.5-1.5B-Instruct}",
+        "${VLLM_CHAT_MODEL:-Qwen/Qwen3.5-0.8B}",
         "--gpu-memory-utilization",
-        "${VLLM_CHAT_GPU_MEMORY_UTILIZATION:-0.30}",
+        "${VLLM_CHAT_GPU_MEMORY_UTILIZATION:-0.24}",
         "--max-model-len",
         "${VLLM_CHAT_MAX_MODEL_LEN:-4096}",
+        "--enforce-eager",
         "--host",
         "0.0.0.0",
         "--port",
@@ -209,14 +236,20 @@ services:
     image: vllm/vllm-openai:latest
     profiles: ["local-vllm"]
     gpus: all
+    depends_on:
+      vllm-chat:
+        condition: service_healthy
     command:
       [
         "--model",
-        "${VLLM_EMBEDDING_MODEL:-BAAI/bge-small-en-v1.5}",
+        "${VLLM_EMBEDDING_MODEL:-Alibaba-NLP/gte-Qwen2-1.5B-instruct}",
         "--runner",
         "pooling",
         "--gpu-memory-utilization",
-        "${VLLM_EMBEDDING_GPU_MEMORY_UTILIZATION:-0.08}",
+        "${VLLM_EMBEDDING_GPU_MEMORY_UTILIZATION:-0.20}",
+        "--max-model-len",
+        "${VLLM_EMBEDDING_MAX_MODEL_LEN:-8192}",
+        "--enforce-eager",
         "--host",
         "0.0.0.0",
         "--port",
@@ -224,9 +257,14 @@ services:
       ]
     environment:
       HF_TOKEN: ${HF_TOKEN:-}
+      # Keep a persistent local embedding cache. If Infinity is enabled, the
+      # two services reuse the same Hugging Face layout; otherwise vLLM
+      # populates the cache itself on first deployment.
+      HF_HOME: /opt/infinity-cache/huggingface
+      HF_HUB_CACHE: /opt/infinity-cache/huggingface/hub
       HF_HUB_DISABLE_XET: ${HF_HUB_DISABLE_XET:-1}
     volumes:
-      - vllm_model_cache:/root/.cache/huggingface
+      - infinity_model_cache:/opt/infinity-cache
     healthcheck:
       test:
         [

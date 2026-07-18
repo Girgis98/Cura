@@ -169,6 +169,31 @@ export function KnowledgeBasePortal({ mode }: { mode: PortalMode }) {
     ]);
     setSpaces(spaceResponse.items);
     setRequests(requestResponse.items);
+    // The list response intentionally stays compact, but the request cards
+    // need document state to avoid telling a user to add a file that was
+    // already attached during draft creation.  Hydrate the bounded request
+    // set so attachment counts and submit guidance remain truthful after a
+    // refresh or a partial upload.
+    const details = await Promise.all(
+      requestResponse.items.map(async (request) => {
+        try {
+          const response = await apiRequest<KnowledgeBaseRequestResponse>(
+            `/knowledge-base-requests/${request.id}`,
+            { accessToken }
+          );
+          return [request.id, response.request] as const;
+        } catch {
+          return null;
+        }
+      })
+    );
+    setRequestDetails((current) => {
+      const next = { ...current };
+      for (const detail of details) {
+        if (detail) next[detail[0]] = detail[1];
+      }
+      return next;
+    });
   }, [accessToken]);
 
   useEffect(() => {
@@ -524,6 +549,15 @@ export function KnowledgeBasePortal({ mode }: { mode: PortalMode }) {
           <CardContent className="space-y-3">
             {requests.map((request) => (
               <section key={request.id} className="rounded-lg border border-line/20 p-4">
+                {(() => {
+                  const activeDocumentCount =
+                    requestDetails[request.id]?.documents.filter((document) => document.status !== "deleted").length ?? 0;
+                  const guidance =
+                    request.state === "draft" && activeDocumentCount > 0
+                      ? `${activeDocumentCount} document${activeDocumentCount === 1 ? " is" : "s are"} attached. Review the files, then submit for human review.`
+                      : requestStatusGuidance(request.state);
+                  return (
+                    <div>
                 <div className="flex flex-wrap items-start justify-between gap-3">
                   {editingRequestId === request.id ? (
                     <form className="w-full space-y-3" onSubmit={(event) => void saveRequestDetails(request, event)}>
@@ -556,7 +590,7 @@ export function KnowledgeBasePortal({ mode }: { mode: PortalMode }) {
                       <h3 className="font-semibold text-ink">{request.name}</h3>
                       <p className="mt-1 text-sm text-ink-muted">{request.description || "No description provided."}</p>
                       {request.review_reason ? <p className="mt-2 text-sm text-[rgb(var(--warning-fg))]">Reviewer feedback: {request.review_reason}</p> : null}
-                      <p className="mt-2 max-w-3xl text-sm text-ink-muted">{requestStatusGuidance(request.state)}</p>
+                      <p className="mt-2 max-w-3xl text-sm text-ink-muted">{guidance}</p>
                       <p className="mt-2 text-xs text-ink-soft">Updated {formatDateTime(request.updated_at)}</p>
                     </div>
                   )}
@@ -606,6 +640,9 @@ export function KnowledgeBasePortal({ mode }: { mode: PortalMode }) {
                     onRemove={(documentId) => void removeRequestDocument(request, documentId)}
                   />
                 ) : null}
+                    </div>
+                  );
+                })()}
               </section>
             ))}
             {requests.length === 0 ? <p className="text-sm text-ink-muted">No requests yet.</p> : null}

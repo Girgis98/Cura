@@ -2,13 +2,23 @@
 
 import { FormEvent, useCallback, useEffect, useMemo, useState } from "react";
 import {
+  Activity,
+  ArrowRight,
   CheckCircle2,
+  Circle,
+  Cloud,
+  Cpu,
+  Database,
   Eye,
   EyeOff,
   FlaskConical,
+  Info,
+  Layers3,
+  LockKeyhole,
   Plus,
   RefreshCw,
   RotateCcw,
+  ServerCog,
   ShieldCheck,
   Trash2
 } from "lucide-react";
@@ -26,6 +36,9 @@ import type {
   EmbeddingIndex,
   EmbeddingIndexListResponse,
   EmbeddingIndexResponse,
+  ConfigurableProfileRole,
+  LocalProviderDiscoveryItem,
+  LocalProviderDiscoveryResponse,
   ModelProfile,
   ModelProfileListResponse,
   ModelProfileResponse,
@@ -56,6 +69,51 @@ interface ConnectionDraft {
 }
 
 const providerRoles = ["generation", "embeddings", "reranking", "safety_classifier"] as const;
+const configurableProfileRoles = ["generation", "embeddings", "reranking"] as const;
+
+const deploymentIntents = [
+  {
+    mode: "local" as DeploymentMode,
+    label: "Private local",
+    description: "Keep prompts, retrieved context, and model traffic inside this deployment.",
+    detail: "Ollama · vLLM · Infinity · local Hugging Face",
+    icon: Cpu
+  },
+  {
+    mode: "cloud" as DeploymentMode,
+    label: "Approved cloud",
+    description: "Use a managed provider after reviewing its data and access policy.",
+    detail: "OpenAI · Gemini · Anthropic · OpenRouter",
+    icon: Cloud
+  },
+  {
+    mode: "hybrid" as DeploymentMode,
+    label: "Controlled hybrid",
+    description: "Keep embeddings local while allowing an explicitly approved cloud role.",
+    detail: "Fallback is opt-in and applies only to new requests",
+    icon: Layers3
+  }
+] as const;
+
+const roleDescriptions: Record<(typeof providerRoles)[number], string> = {
+  generation: "Writes the grounded answer and streams it to the patient.",
+  embeddings: "Indexes and searches knowledge-base content; changing it creates a new index.",
+  reranking: "Optionally improves the order of retrieved evidence before generation.",
+  safety_classifier: "Adds a narrow safety signal; deterministic policy remains authoritative."
+};
+
+function modelSupportsRole(model: ProviderModel, role: ConfigurableProfileRole): boolean {
+  if (model.status !== "validated") {
+    return false;
+  }
+  if (role === "generation") {
+    return model.capabilities.chat === true;
+  }
+  if (role === "embeddings") {
+    return model.capabilities.embeddings === true;
+  }
+  return model.capabilities.reranking === true;
+}
 
 const policyOptions: SensitiveDataPolicy[] = [
   "unreviewed",
@@ -117,13 +175,21 @@ export function ProviderSetupWorkspace() {
   const [selectedProviderType, setSelectedProviderType] = useState("");
   const [selectedConnection, setSelectedConnection] = useState<ProviderConnection | null>(null);
   const [models, setModels] = useState<ProviderModel[]>([]);
+  const [localDiscoverySource, setLocalDiscoverySource] = useState<"catalog" | "runtime">("catalog");
+  const [localDiscoveryFramework, setLocalDiscoveryFramework] = useState<"all" | "huggingface" | "vllm" | "ollama" | "infinity">("all");
+  const [localDiscoveryRole, setLocalDiscoveryRole] = useState<ConfigurableProfileRole>("generation");
+  const [localDiscoveryQuery, setLocalDiscoveryQuery] = useState("");
+  const [localDiscoveryResults, setLocalDiscoveryResults] = useState<LocalProviderDiscoveryItem[]>([]);
+  const [selectedLocalCandidate, setSelectedLocalCandidate] = useState<string | null>(null);
+  const [pendingConnectionBaseUrl, setPendingConnectionBaseUrl] = useState<string | null>(null);
+  const [pendingConnectionModelId, setPendingConnectionModelId] = useState<string | null>(null);
   const [profiles, setProfiles] = useState<ModelProfile[]>([]);
   const [embeddingIndexes, setEmbeddingIndexes] = useState<EmbeddingIndex[]>([]);
   const [currentConfig, setCurrentConfig] = useState<RuntimeConfiguration | null>(null);
   const [history, setHistory] = useState<RuntimeConfiguration[]>([]);
   const [draft, setDraft] = useState<ConnectionDraft>(freshDraft());
   const [profileName, setProfileName] = useState("");
-  const [profileRole, setProfileRole] = useState<(typeof providerRoles)[number]>("generation");
+  const [profileRole, setProfileRole] = useState<ConfigurableProfileRole>("generation");
   const [profileModelId, setProfileModelId] = useState("");
   const [profileSettingsText, setProfileSettingsText] = useState("");
   const [ollamaModelToPull, setOllamaModelToPull] = useState("");
@@ -144,20 +210,49 @@ export function ProviderSetupWorkspace() {
     () => catalog.find((item) => item.provider_type === selectedProviderType) ?? null,
     [catalog, selectedProviderType]
   );
-  const selectedProviderForConnection = useMemo(
-    () =>
-      selectedConnection
-        ? catalog.find((item) => item.provider_type === selectedConnection.provider_type) ?? null
-        : null,
-    [catalog, selectedConnection]
+  const providersForDraftMode = useMemo(
+    () => catalog.filter((provider) => provider.deployment_modes.includes(draft.deployment_mode)),
+    [catalog, draft.deployment_mode]
   );
-  const roleOptions = useMemo(
-    () =>
-      selectedProviderForConnection
-        ? providerRoles.filter((role) => selectedProviderForConnection.roles.includes(role))
-        : [],
-    [selectedProviderForConnection]
+  const availableProfileRoles = configurableProfileRoles;
+  const roleModels = useMemo(
+    () => models.filter((model) => modelSupportsRole(model, profileRole)),
+    [models, profileRole]
   );
+  const validatedModelCount = useMemo(
+    () => models.filter((model) => model.status === "validated").length,
+    [models]
+  );
+  const configuredRoleCount = providerRoles.filter((role) => Boolean(runtimeProfileIds[role])).length;
+  const latestEmbeddingIndex = embeddingIndexes[0] ?? null;
+  const readinessSteps = [
+    {
+      label: "Connection",
+      detail: selectedConnection
+        ? `${selectedConnection.name} · ${titleize(selectedConnection.status)}`
+        : "Select or save a provider connection",
+      complete: Boolean(selectedConnection && selectedConnection.status === "valid")
+    },
+    {
+      label: "Models",
+      detail: selectedConnection
+        ? `${validatedModelCount} validated model${validatedModelCount === 1 ? "" : "s"}`
+        : "Discover models after saving a connection",
+      complete: validatedModelCount > 0
+    },
+    {
+      label: "Roles",
+      detail: `${configuredRoleCount}/4 runtime role${configuredRoleCount === 1 ? "" : "s"} assigned`,
+      complete: Boolean(runtimeProfileIds.generation && runtimeProfileIds.embeddings)
+    },
+    {
+      label: "Runtime",
+      detail: currentConfig
+        ? `Version ${currentConfig.version} is serving new requests`
+        : "Validate and activate when the roles are ready",
+      complete: Boolean(currentConfig)
+    }
+  ];
 
   const loadConnections = useCallback(async () => {
     if (!accessToken) {
@@ -172,9 +267,9 @@ export function ProviderSetupWorkspace() {
     );
   }, [accessToken]);
 
-  const loadRuntime = useCallback(async () => {
+  const loadRuntime = useCallback(async (): Promise<RuntimeConfiguration | null> => {
     if (!accessToken) {
-      return;
+      return null;
     }
     const [current, historical] = await Promise.all([
       apiRequest<RuntimeConfigurationResponse>("/runtime-configurations/current", { accessToken }),
@@ -192,6 +287,7 @@ export function ProviderSetupWorkspace() {
         safety_classifier: current.configuration.safety_profile_id ?? ""
       });
     }
+    return current.configuration;
   }, [accessToken]);
 
   const loadProfiles = useCallback(async () => {
@@ -221,19 +317,28 @@ export function ProviderSetupWorkspace() {
     setLoading(true);
     void Promise.all([
       apiRequest<ProviderCatalogResponse>("/providers/catalog", { accessToken }),
-      loadConnections(),
       loadRuntime(),
+      loadConnections(),
       loadProfiles(),
       loadEmbeddingIndexes()
     ])
-      .then(([catalogResponse]) => {
+      .then(([catalogResponse, activeRuntime]) => {
         setCatalog(catalogResponse.items);
-        if (catalogResponse.items[0]) {
-          setSelectedProviderType(catalogResponse.items[0].provider_type);
+        const preferredMode = activeRuntime?.deployment_mode ?? "local";
+        const defaultProvider =
+          catalogResponse.items.find((item) => item.deployment_modes.includes(preferredMode)) ??
+          catalogResponse.items.find((item) => item.deployment_modes.includes("local")) ??
+          catalogResponse.items[0];
+        if (defaultProvider) {
+          setSelectedProviderType(defaultProvider.provider_type);
           setDraft((current) => ({
             ...current,
-            deployment_mode: catalogResponse.items[0].deployment_modes[0] ?? "local",
-            sensitive_data_policy: catalogResponse.items[0].sensitive_data_policy
+            deployment_mode: defaultProvider.deployment_modes.includes(preferredMode)
+              ? preferredMode
+              : defaultProvider.deployment_modes.includes("local")
+                ? "local"
+                : defaultProvider.deployment_modes[0] ?? "local",
+            sensitive_data_policy: defaultProvider.sensitive_data_policy
           }));
         }
       })
@@ -256,22 +361,39 @@ export function ProviderSetupWorkspace() {
       values: Object.fromEntries(
         selectedProvider.connection_fields.map((field) => [
           field.key,
-          field.default_value === null || field.default_value === undefined
-            ? ""
-            : String(field.default_value)
+          field.key === "base_url" && pendingConnectionBaseUrl
+            ? pendingConnectionBaseUrl
+            : field.key === "model_id" && pendingConnectionModelId
+              ? pendingConnectionModelId
+            : field.default_value === null || field.default_value === undefined
+              ? ""
+              : String(field.default_value)
         ])
       )
     }));
-  }, [selectedProvider]);
+    if (pendingConnectionBaseUrl) {
+      setPendingConnectionBaseUrl(null);
+    }
+    if (pendingConnectionModelId) {
+      setPendingConnectionModelId(null);
+    }
+  }, [pendingConnectionBaseUrl, pendingConnectionModelId, selectedProvider]);
 
   useEffect(() => {
-    if (roleOptions.length > 0 && !roleOptions.includes(profileRole)) {
-      setProfileRole(roleOptions[0]);
+    if (availableProfileRoles.length > 0 && !availableProfileRoles.includes(profileRole)) {
+      setProfileRole(availableProfileRoles[0]);
     }
-  }, [profileRole, roleOptions]);
+  }, [availableProfileRoles, profileRole]);
+
+  useEffect(() => {
+    if (profileModelId && !roleModels.some((model) => model.provider_model_id === profileModelId)) {
+      setProfileModelId("");
+    }
+  }, [profileModelId, roleModels]);
 
   function changeConnectionDeploymentMode(mode: DeploymentMode) {
     setDraft((current) => ({ ...current, deployment_mode: mode }));
+    setRuntimeMode(mode);
     setSelectedProviderType((current) => {
       const currentProvider = catalog.find((provider) => provider.provider_type === current);
       if (currentProvider?.deployment_modes.includes(mode)) {
@@ -432,6 +554,65 @@ export function ProviderSetupWorkspace() {
     } finally {
       setWorking(null);
     }
+  }
+
+  async function discoverLocalModels() {
+    if (!accessToken) {
+      return;
+    }
+    setWorking("local-discovery");
+    setError(null);
+    setNotice(null);
+    try {
+      const response = await apiRequest<LocalProviderDiscoveryResponse>(
+        "/provider-connections/local-discovery",
+        {
+          method: "POST",
+          accessToken,
+          json: {
+            source: localDiscoverySource,
+            framework: localDiscoveryFramework,
+            role: localDiscoveryRole,
+            query: localDiscoveryQuery.trim() || null
+          }
+        }
+      );
+      setLocalDiscoveryResults(response.items);
+      const modelCount = response.items.reduce((count, item) => count + item.models.length, 0);
+      setNotice(`${localDiscoverySource === "catalog" ? "Catalog search" : "Runtime inventory"} found ${modelCount} model${modelCount === 1 ? "" : "s"} across ${response.items.length} framework${response.items.length === 1 ? "" : "s"}.`);
+    } catch (requestError) {
+      setError(isApiError(requestError) ? requestError.message : "Unable to search local model sources.");
+    } finally {
+      setWorking(null);
+    }
+  }
+
+  function configureLocalCandidate(item: LocalProviderDiscoveryItem, modelId: string) {
+    setSelectedLocalCandidate(`${item.provider_type}:${modelId}`);
+    setPendingConnectionBaseUrl(item.base_url);
+    setPendingConnectionModelId(item.provider_type === "hugging_face_local" ? modelId : null);
+    setSelectedProviderType(item.provider_type);
+    setSelectedConnection(null);
+    setModels([]);
+    setProfileModelId("");
+    setProfileRole(localDiscoveryRole);
+    if (item.provider_type === "ollama") {
+      // Catalog search returns a candidate only; pulling remains an explicit
+      // admin action through the running Ollama API.
+      setOllamaModelToPull(modelId);
+    }
+    setDraft((current) => ({
+      ...current,
+      deployment_mode: "local",
+      name: `${item.display_name} · ${modelId}`,
+      values: {
+        ...current.values,
+        ...(item.base_url ? { base_url: item.base_url } : {}),
+        ...(item.provider_type === "hugging_face_local" ? { model_id: modelId } : {})
+      }
+    }));
+    setNotice(`${modelId} selected from the ${item.source === "catalog" ? "public catalog" : "runtime inventory"}. Save the connection, load it in the selected runtime if needed, then discover and validate it before creating its ${titleize(localDiscoveryRole).toLowerCase()} profile.`);
+    document.getElementById("provider-connection")?.scrollIntoView({ behavior: "smooth", block: "start" });
   }
 
   async function pullOllamaModel() {
@@ -675,19 +856,141 @@ export function ProviderSetupWorkspace() {
   return (
     <div className="space-y-6">
       <div>
-        <p className="cura-eyebrow">Provider administration</p>
+        <div className="flex flex-wrap items-center justify-between gap-3">
+          <p className="cura-eyebrow">AI runtime control center · Provider administration</p>
+          <StatusBadge tone={currentConfig ? "positive" : "warning"}>
+            <Activity className="h-3.5 w-3.5" aria-hidden="true" />
+            {currentConfig ? `Serving v${currentConfig.version}` : "Setup required"}
+          </StatusBadge>
+        </div>
         <h1 className="cura-title mt-2">Configure generation and retrieval roles</h1>
         <p className="cura-lede mt-3">
-          Connections, credentials, models, and runtime activation are separate decisions. Secrets are sent only to the backend and are never shown again after submission.
+          Choose how Cura should run, then move from connection to validated models,
+          role assignment, and an immutable runtime release. Secrets are sent only to
+          the backend and are never shown again after submission.
         </p>
       </div>
 
-      {error ? <p role="alert" className="cura-alert-danger p-4 text-sm">{error}</p> : null}
-      {notice ? <p className="cura-alert-success p-4 text-sm">{notice}</p> : null}
+      <div className="grid gap-4 xl:grid-cols-[minmax(0,1.45fr)_minmax(19rem,0.75fr)]">
+        <Card className="overflow-hidden border-teal/25 bg-gradient-to-br from-teal/10 via-surface to-surface">
+          <CardContent className="p-5 sm:p-6">
+            <div className="flex flex-wrap items-start justify-between gap-4">
+              <div className="max-w-2xl">
+                <p className="cura-eyebrow">Start with an operating model</p>
+                <h2 className="mt-1 text-xl font-bold text-ink">Where should patient data go?</h2>
+                <p className="mt-2 text-sm leading-6 text-ink-muted">
+                  This choice filters the provider catalog and sets the privacy conversation.
+                  It does not start containers or silently switch providers.
+                </p>
+              </div>
+              <LockKeyhole className="h-6 w-6 text-teal" aria-hidden="true" />
+            </div>
+            <div className="mt-5 grid gap-3 md:grid-cols-3">
+              {deploymentIntents.map((intent) => {
+                const Icon = intent.icon;
+                const selected = draft.deployment_mode === intent.mode;
+                return (
+                  <button
+                    key={intent.mode}
+                    type="button"
+                    aria-pressed={selected}
+                    onClick={() => changeConnectionDeploymentMode(intent.mode)}
+                    className={cn(
+                      "group rounded-xl border p-4 text-left transition hover:-translate-y-0.5 hover:border-teal/50 hover:shadow-sm",
+                      selected
+                        ? "border-teal bg-teal/10 shadow-[0_0_0_1px_rgba(20,184,166,0.2)]"
+                        : "border-line/30 bg-surface/60"
+                    )}
+                  >
+                    <div className="flex items-start justify-between gap-3">
+                      <span className={cn("grid h-9 w-9 place-items-center rounded-lg", selected ? "bg-teal text-white" : "bg-mist text-teal")}>
+                        <Icon className="h-4 w-4" aria-hidden="true" />
+                      </span>
+                      {selected ? <CheckCircle2 className="h-4 w-4 text-teal" aria-hidden="true" /> : null}
+                    </div>
+                    <p className="mt-3 text-sm font-bold text-ink">{intent.label}</p>
+                    <p className="mt-1 text-xs leading-5 text-ink-muted">{intent.description}</p>
+                    <p className="mt-3 text-[0.68rem] font-semibold uppercase tracking-wide text-teal">{intent.detail}</p>
+                  </button>
+                );
+              })}
+            </div>
+          </CardContent>
+        </Card>
+
+        <Card>
+          <CardContent className="p-5 sm:p-6">
+            <div className="flex items-start justify-between gap-3">
+              <div>
+                <p className="cura-eyebrow">Release checklist</p>
+                <h2 className="mt-1 text-xl font-bold text-ink">Ready for patient traffic?</h2>
+              </div>
+              <ServerCog className="h-6 w-6 text-teal" aria-hidden="true" />
+            </div>
+            <div className="mt-4 space-y-2">
+              {readinessSteps.map((step, index) => (
+                <a
+                  key={step.label}
+                  href={[
+                    "#provider-connection",
+                    "#model-discovery",
+                    "#model-profiles",
+                    "#runtime-configuration"
+                  ][index]}
+                  className="flex items-center gap-3 rounded-lg px-2 py-2 transition hover:bg-mist"
+                >
+                  {step.complete ? (
+                    <CheckCircle2 className="h-4 w-4 shrink-0 text-teal" aria-hidden="true" />
+                  ) : (
+                    <Circle className="h-4 w-4 shrink-0 text-ink-soft" aria-hidden="true" />
+                  )}
+                  <span className="min-w-0 flex-1">
+                    <span className="block text-sm font-semibold text-ink">{index + 1}. {step.label}</span>
+                    <span className="block truncate text-xs text-ink-muted">{step.detail}</span>
+                  </span>
+                  <ArrowRight className="h-3.5 w-3.5 shrink-0 text-ink-soft" aria-hidden="true" />
+                </a>
+              ))}
+            </div>
+            <div className="mt-4 flex items-start gap-2 rounded-lg border border-line/20 bg-mist/60 p-3 text-xs text-ink-muted">
+              <Database className="mt-0.5 h-3.5 w-3.5 shrink-0 text-teal" aria-hidden="true" />
+              <span>
+                {latestEmbeddingIndex
+                  ? `Embedding index v${latestEmbeddingIndex.version} is ${latestEmbeddingIndex.status}.`
+                  : "No embedding index exists yet; build one after assigning the embeddings role."}
+              </span>
+            </div>
+          </CardContent>
+        </Card>
+      </div>
+
+      <details className="group rounded-xl border border-line/20 bg-surface/70">
+        <summary className="flex cursor-pointer list-none items-center justify-between gap-3 px-5 py-4 text-sm font-semibold text-ink [&::-webkit-details-marker]:hidden">
+          <span className="flex items-center gap-2"><Info className="h-4 w-4 text-teal" aria-hidden="true" /> What each runtime role controls</span>
+          <span className="text-xs text-ink-muted transition group-open:rotate-180">⌄</span>
+        </summary>
+        <div className="grid gap-3 border-t border-line/15 px-5 py-4 sm:grid-cols-2 xl:grid-cols-4">
+          {providerRoles.map((role) => (
+            <div key={role} className="rounded-lg bg-mist/70 p-3">
+              <div className="flex items-center gap-2 text-sm font-bold text-ink">
+                {role === "generation" ? <ServerCog className="h-4 w-4 text-teal" aria-hidden="true" /> : null}
+                {role === "embeddings" ? <Database className="h-4 w-4 text-teal" aria-hidden="true" /> : null}
+                {role === "reranking" ? <Layers3 className="h-4 w-4 text-teal" aria-hidden="true" /> : null}
+                {role === "safety_classifier" ? <ShieldCheck className="h-4 w-4 text-teal" aria-hidden="true" /> : null}
+                {titleize(role)}
+              </div>
+              <p className="mt-1 text-xs leading-5 text-ink-muted">{roleDescriptions[role]}</p>
+            </div>
+          ))}
+        </div>
+      </details>
+
+      {error ? <p role="alert" aria-live="assertive" className="cura-alert-danger p-4 text-sm">{error}</p> : null}
+      {notice ? <p role="status" aria-live="polite" className="cura-alert-success p-4 text-sm">{notice}</p> : null}
 
       <div className="grid gap-6 xl:grid-cols-[22rem_minmax(0,1fr)]">
         <div className="space-y-6">
-          <Card>
+          <Card id="provider-connection">
             <CardHeader>
               <p className="cura-eyebrow">1–4. Connection</p>
               <h2 className="text-lg font-bold">Deployment and credentials</h2>
@@ -708,20 +1011,24 @@ export function ProviderSetupWorkspace() {
                       ))}
                     </select>
                   </label>
-                  <label className="block space-y-1.5 text-sm font-medium text-ink">
-                    Provider
-                    <select
-                      className="cura-field"
-                      value={selectedProviderType}
-                      onChange={(event) => setSelectedProviderType(event.target.value)}
-                    >
-                      {catalog
-                        .filter((provider) => provider.deployment_modes.includes(draft.deployment_mode))
-                        .map((provider) => (
+                  {providersForDraftMode.length > 0 ? (
+                    <label className="block space-y-1.5 text-sm font-medium text-ink">
+                      Provider
+                      <select
+                        className="cura-field"
+                        value={selectedProviderType}
+                        onChange={(event) => setSelectedProviderType(event.target.value)}
+                      >
+                        {providersForDraftMode.map((provider) => (
                           <option key={provider.provider_type} value={provider.provider_type}>{provider.display_name}</option>
                         ))}
-                    </select>
-                  </label>
+                      </select>
+                    </label>
+                  ) : (
+                    <p role="status" className="rounded-md border border-amber-500/30 bg-amber-500/10 p-3 text-xs leading-5 text-ink-muted">
+                      No {titleize(draft.deployment_mode)} provider is enabled for this deployment. An administrator must update the provider allowlist/Compose profile before this mode can be configured.
+                    </p>
+                  )}
                   {selectedProvider ? (
                     <div className="flex flex-wrap gap-2">
                       <StatusBadge tone={selectedProvider.deployment_modes.includes("local") ? "info" : "warning"}>{selectedProvider.access_tier}</StatusBadge>
@@ -801,7 +1108,7 @@ export function ProviderSetupWorkspace() {
             </CardContent>
           </Card>
 
-          <Card>
+          <Card id="embedding-migration">
             <CardHeader>
               <div className="flex flex-wrap items-center justify-between gap-3">
                 <div>
@@ -846,7 +1153,7 @@ export function ProviderSetupWorkspace() {
             </CardContent>
           </Card>
 
-          <Card>
+          <Card id="provider-inventory">
             <CardHeader>
               <p className="cura-eyebrow">Saved connections</p>
               <h2 className="text-lg font-bold">Provider inventory</h2>
@@ -875,7 +1182,7 @@ export function ProviderSetupWorkspace() {
         </div>
 
         <div className="space-y-6">
-          <Card>
+          <Card id="model-discovery">
             <CardHeader>
               <div className="flex flex-wrap items-center justify-between gap-3">
                 <div>
@@ -888,7 +1195,114 @@ export function ProviderSetupWorkspace() {
               </div>
             </CardHeader>
             <CardContent className="space-y-3">
-              {!selectedConnection ? <p className="text-sm text-ink-muted">Select a saved connection to discover its models.</p> : null}
+              <div className="rounded-xl border border-teal/20 bg-teal/5 p-4">
+                <div className="flex flex-wrap items-start justify-between gap-3">
+                  <div>
+                    <p className="text-sm font-semibold text-ink">Find a model before it is loaded</p>
+                    <p className="mt-1 text-xs leading-5 text-ink-muted">
+                      Search the selected framework&apos;s public catalog or inspect models already exposed
+                      by the running service. Catalog results are candidates; save, load, discover, and
+                      validate them before activation.
+                    </p>
+                  </div>
+                  <Cpu className="h-5 w-5 text-teal" aria-hidden="true" />
+                </div>
+                <div className="mt-3 grid gap-2 md:grid-cols-[10rem_11rem_minmax(0,1fr)_auto]">
+                  <label className="sr-only" htmlFor="local-discovery-source">Model source</label>
+                  <select
+                    id="local-discovery-source"
+                    className="cura-field"
+                    value={localDiscoverySource}
+                    onChange={(event) => {
+                      setLocalDiscoverySource(event.target.value as "catalog" | "runtime");
+                      setLocalDiscoveryResults([]);
+                      setSelectedLocalCandidate(null);
+                    }}
+                  >
+                    <option value="catalog">Public catalogs</option>
+                    <option value="runtime">Loaded runtimes</option>
+                  </select>
+                  <label className="sr-only" htmlFor="local-discovery-framework">Local framework</label>
+                  <select
+                    id="local-discovery-framework"
+                    className="cura-field"
+                    value={localDiscoveryFramework}
+                    onChange={(event) => {
+                      setLocalDiscoveryFramework(event.target.value as typeof localDiscoveryFramework);
+                      setLocalDiscoveryResults([]);
+                      setSelectedLocalCandidate(null);
+                    }}
+                  >
+                    <option value="all">All frameworks</option>
+                    <option value="huggingface">Hugging Face</option>
+                    <option value="vllm">vLLM</option>
+                    <option value="ollama">Ollama</option>
+                    <option value="infinity">Infinity</option>
+                  </select>
+                  <label className="sr-only" htmlFor="local-discovery-role">Local model role</label>
+                  <select
+                    id="local-discovery-role"
+                    className="cura-field"
+                    value={localDiscoveryRole}
+                    onChange={(event) => {
+                      const role = event.target.value as ConfigurableProfileRole;
+                      setLocalDiscoveryRole(role);
+                      setProfileRole(role);
+                      setLocalDiscoveryResults([]);
+                      setSelectedLocalCandidate(null);
+                    }}
+                  >
+                    {configurableProfileRoles.map((role) => <option key={role} value={role}>{titleize(role)} model</option>)}
+                  </select>
+                  <label className="sr-only" htmlFor="local-discovery-query">Search local model names</label>
+                  <Input
+                    id="local-discovery-query"
+                    value={localDiscoveryQuery}
+                    onChange={(event) => setLocalDiscoveryQuery(event.target.value)}
+                    placeholder="Optional model-name search, e.g. Qwen or gte"
+                  />
+                  <Button type="button" onClick={() => void discoverLocalModels()} disabled={working !== null}>
+                    {working === "local-discovery" ? "Searching…" : localDiscoverySource === "catalog" ? "Search catalogs" : "Inspect runtimes"}
+                  </Button>
+                </div>
+                {localDiscoveryResults.length > 0 ? (
+                  <div className="mt-4 space-y-2">
+                    {localDiscoveryResults.map((item) => (
+                      <article key={`${item.provider_type}:${item.display_name}`} className="rounded-lg border border-line/20 bg-surface/70 p-3">
+                        <div className="flex flex-wrap items-center justify-between gap-2">
+                          <div>
+                            <p className="text-sm font-semibold text-ink">{item.display_name}</p>
+                            <p className="text-xs text-ink-soft">{item.base_url ?? "native local adapter"}</p>
+                          </div>
+                          <div className="flex items-center gap-2">
+                            <StatusBadge tone="info">{item.source === "catalog" ? "catalog" : "runtime"}</StatusBadge>
+                            <StatusBadge tone={item.status === "available" ? "positive" : "danger"}>{item.status}</StatusBadge>
+                          </div>
+                        </div>
+                        {item.error ? <p className="mt-2 text-xs text-danger">{item.error}</p> : null}
+                        {item.status === "available" && item.models.length === 0 ? <p className="mt-2 text-xs text-ink-muted">No matching models were returned for this role and framework.</p> : null}
+                        <div className="mt-2 space-y-2">
+                          {item.models.map((model) => {
+                            const candidateKey = `${item.provider_type}:${model.provider_model_id}`;
+                            return (
+                              <div key={candidateKey} className="flex flex-wrap items-center justify-between gap-2 rounded-md bg-mist/70 px-3 py-2">
+                                <div>
+                                  <p className="text-sm font-medium text-ink">{model.display_name}</p>
+                                  <p className="text-xs text-ink-soft">{model.provider_model_id}{model.installed === false ? " · not loaded locally" : ""}</p>
+                                </div>
+                                <Button type="button" size="small" variant={selectedLocalCandidate === candidateKey ? "primary" : "secondary"} onClick={() => configureLocalCandidate(item, model.provider_model_id)}>
+                                  {selectedLocalCandidate === candidateKey ? "Selected" : "Configure this model"}
+                                </Button>
+                              </div>
+                            );
+                          })}
+                        </div>
+                      </article>
+                    ))}
+                  </div>
+                ) : null}
+              </div>
+              {!selectedConnection ? <p className="text-sm text-ink-muted">Use the search above to find a model candidate, or save a connection before running detailed discovery and validation.</p> : null}
               {selectedConnection?.provider_type === "ollama" ? (
                 <div className="rounded-lg border border-teal/20 bg-teal/5 p-3">
                   <p className="text-sm font-semibold text-ink">Pull a local Ollama model</p>
@@ -908,6 +1322,12 @@ export function ProviderSetupWorkspace() {
                   </div>
                 </div>
               ) : null}
+              {!selectedConnection && models.length > 0 ? (
+                <p className="rounded-lg border border-amber-500/30 bg-amber-500/10 p-3 text-xs leading-5 text-ink-muted">
+                  These are connection-test results. Save the connection to persist the model list,
+                  run capability validation, and assign a role profile.
+                </p>
+              ) : null}
               {selectedConnection && models.length === 0 ? <p className="text-sm text-ink-muted">No models have been discovered for this connection.</p> : null}
               {models.map((model) => (
                 <article key={model.id} className="rounded-lg border border-line/20 p-4 text-sm">
@@ -916,9 +1336,12 @@ export function ProviderSetupWorkspace() {
                       <p className="font-semibold text-ink">{model.display_name}</p>
                       <p className="mt-1 text-xs text-ink-soft">{model.provider_model_id}</p>
                     </div>
-                    <Button type="button" size="small" variant="secondary" onClick={() => void validateModel(model)} disabled={working !== null}>
-                      <ShieldCheck className="mr-1 h-3.5 w-3.5" aria-hidden="true" /> Validate
-                    </Button>
+                    <div className="flex items-center gap-2">
+                      <StatusBadge tone={model.status === "validated" ? "positive" : "warning"}>{model.status}</StatusBadge>
+                      <Button type="button" size="small" variant="secondary" onClick={() => void validateModel(model)} disabled={working !== null || model.status === "validated" || !selectedConnection}>
+                        <ShieldCheck className="mr-1 h-3.5 w-3.5" aria-hidden="true" /> {model.status === "validated" ? "Validated" : selectedConnection ? "Validate" : "Save to validate"}
+                      </Button>
+                    </div>
                   </div>
                   <div className="mt-3 flex flex-wrap gap-2 text-xs">
                     {Object.entries(model.capabilities)
@@ -932,28 +1355,60 @@ export function ProviderSetupWorkspace() {
             </CardContent>
           </Card>
 
-          <Card>
+          <Card id="model-profiles">
             <CardHeader>
               <p className="cura-eyebrow">8–9. Model roles</p>
-              <h2 className="text-lg font-bold">Create a profile</h2>
+              <h2 className="text-lg font-bold">Assign each runtime role separately</h2>
+              <p className="mt-1 text-sm text-ink-muted">
+                Each role becomes its own persisted profile. Select a different saved connection in
+                the inventory when generation, embeddings, and reranking use different providers.
+              </p>
             </CardHeader>
             <CardContent>
-              <form className="grid gap-4 md:grid-cols-2" onSubmit={(event) => void createProfile(event)}>
+              <div className="grid gap-2 sm:grid-cols-3" role="tablist" aria-label="Model profile role">
+                {configurableProfileRoles.map((role) => {
+                  const enabled = availableProfileRoles.includes(role);
+                  return (
+                    <button
+                      key={role}
+                      type="button"
+                      role="tab"
+                      aria-selected={profileRole === role}
+                      onClick={() => {
+                        setProfileRole(role);
+                        setLocalDiscoveryRole(role);
+                        setLocalDiscoveryResults([]);
+                        setSelectedLocalCandidate(null);
+                      }}
+                      className={cn(
+                        "rounded-lg border px-3 py-2 text-left text-sm transition",
+                        profileRole === role && enabled
+                          ? "border-teal bg-teal/10 text-ink"
+                          : "border-line/20 bg-mist/40 text-ink-muted",
+                      )}
+                    >
+                      <span className="block font-semibold">{titleize(role)}</span>
+                      <span className="mt-1 block text-xs leading-4">
+                        {roleDescriptions[role]}
+                      </span>
+                    </button>
+                  );
+                })}
+              </div>
+              <form className="mt-5 grid gap-4 md:grid-cols-2" onSubmit={(event) => void createProfile(event)}>
                 <label className="block space-y-1.5 text-sm font-medium text-ink">
-                  Profile name
+                  {titleize(profileRole)} profile name
                   <Input value={profileName} onChange={(event) => setProfileName(event.target.value)} maxLength={200} required />
                 </label>
-                <label className="block space-y-1.5 text-sm font-medium text-ink">
-                  Role
-                  <select className="cura-field" value={profileRole} onChange={(event) => setProfileRole(event.target.value as typeof profileRole)}>
-                    {roleOptions.map((role) => <option key={role} value={role}>{titleize(role)}</option>)}
-                  </select>
-                </label>
+                <div className="rounded-lg bg-mist p-3 text-sm text-ink-muted">
+                  <p className="font-semibold text-ink">Selected connection</p>
+                  <p className="mt-1">{selectedConnection ? `${selectedConnection.name} · ${selectedConnection.provider_type}` : "Select a saved connection in Provider inventory."}</p>
+                </div>
                 <label className="block space-y-1.5 text-sm font-medium text-ink md:col-span-2">
-                  Model
-                  <select className="cura-field" value={profileModelId} onChange={(event) => setProfileModelId(event.target.value)}>
-                    <option value="">Select a discovered model</option>
-                    {models.map((model) => <option key={model.id} value={model.provider_model_id}>{model.display_name}</option>)}
+                  Validated {titleize(profileRole)} model
+                  <select className="cura-field" value={profileModelId} onChange={(event) => setProfileModelId(event.target.value)} disabled={!selectedConnection || roleModels.length === 0}>
+                    <option value="">{roleModels.length > 0 ? "Select a validated model" : `No validated ${titleize(profileRole).toLowerCase()} model discovered`}</option>
+                    {roleModels.map((model) => <option key={model.id} value={model.provider_model_id}>{model.display_name}</option>)}
                   </select>
                 </label>
                 <label className="block space-y-1.5 text-sm font-medium text-ink md:col-span-2">
@@ -966,6 +1421,11 @@ export function ProviderSetupWorkspace() {
                   </Button>
                 </div>
               </form>
+              {selectedConnection && roleModels.length === 0 ? (
+                <p className="mt-4 rounded-lg border border-amber-500/30 bg-amber-500/10 p-3 text-xs leading-5 text-ink-muted">
+                  Discover models for this connection, then validate one that supports {titleize(profileRole).toLowerCase()}. Discovered-but-unvalidated models cannot be activated in a runtime profile.
+                </p>
+              ) : null}
               {profiles.length > 0 ? (
                 <div className="mt-5 space-y-2">
                   <p className="text-sm font-semibold text-ink">Saved model profiles</p>
@@ -975,7 +1435,7 @@ export function ProviderSetupWorkspace() {
             </CardContent>
           </Card>
 
-          <Card>
+          <Card id="runtime-configuration">
             <CardHeader>
               <p className="cura-eyebrow">10–12. Runtime configuration</p>
               <h2 className="text-lg font-bold">Validate, review privacy, and activate</h2>
@@ -984,7 +1444,11 @@ export function ProviderSetupWorkspace() {
               <div className="grid gap-4 md:grid-cols-2">
                 <label className="block space-y-1.5 text-sm font-medium text-ink">
                   Runtime mode
-                  <select className="cura-field" value={runtimeMode} onChange={(event) => setRuntimeMode(event.target.value as DeploymentMode)}>
+                  <select
+                    className="cura-field"
+                    value={runtimeMode}
+                    onChange={(event) => changeConnectionDeploymentMode(event.target.value as DeploymentMode)}
+                  >
                     {(["local", "cloud", "hybrid"] as DeploymentMode[]).map((mode) => <option key={mode} value={mode}>{titleize(mode)}</option>)}
                   </select>
                 </label>
@@ -1033,7 +1497,7 @@ export function ProviderSetupWorkspace() {
             </CardContent>
           </Card>
 
-          <Card>
+          <Card id="configuration-history">
             <CardHeader>
               <p className="cura-eyebrow">Configuration history</p>
               <h2 className="text-lg font-bold">Rollback only to validated versions</h2>

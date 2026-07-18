@@ -334,6 +334,27 @@ def mark_embedding_index_ready_if_complete(session: Session, *, index: Embedding
     return True
 
 
+def finalize_completed_embedding_indexes(session: Session) -> int:
+    """Reconcile candidate indexes after durable ingestion commits.
+
+    Ingestion normally finalizes the candidate index inline.  The worker also
+    runs this small idempotent sweep so a process restart or transaction
+    boundary cannot leave an otherwise complete migration stuck in
+    ``building`` forever.
+    """
+
+    indexes = list(
+        session.scalars(
+            select(EmbeddingIndex).where(EmbeddingIndex.status == EmbeddingIndexStatus.BUILDING)
+        )
+    )
+    finalized = 0
+    for index in indexes:
+        if mark_embedding_index_ready_if_complete(session, index=index):
+            finalized += 1
+    return finalized
+
+
 def mark_embedding_index_failed(session: Session, *, index: EmbeddingIndex, reason: str) -> None:
     """Keep an older active index intact when its replacement build fails."""
 

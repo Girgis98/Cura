@@ -49,7 +49,9 @@ different request, space, or historic conversation.
 
 The context formatter assigns only prompt-local IDs (`S1`, `S2`, …). The model must return structured JSON and may cite only those IDs. Backend validation rejects unknown IDs, deduplicates citations, requires citations for non-abstaining factual answers, and snapshots the cited chunk/title/page/section/excerpt for presentation. The model is never trusted to invent filenames, URLs, or page numbers.
 
-If retrieval is inadequate, sources conflict materially, structured output is invalid after the controlled repair, or citation validation fails, the system abstains rather than constructing a factual answer. The UI presents evidence strength as Strong, Limited, or Insufficient, based on retrieval agreement, source diversity, citation validity, and answerability—not a model-generated confidence percentage.
+Clear conversational messages are classified before provider resolution and retrieval. Greetings, goodbyes, gratitude, capability questions, and short acknowledgements receive a brief static response, remain in `AI_ACTIVE`, and do not receive an evidence label. Messages that are not unambiguously small talk remain knowledge queries; a message such as `Hi, what are the warning signs of pneumonia?` is therefore retrieved normally.
+
+For knowledge queries, insufficient evidence is not a simple retrieval-count threshold. The server uses the `Insufficient` label when there are no candidates, the answer is explicitly unanswerable, sources materially conflict, citations remain invalid after one controlled repair, output safety blocks the answer, or the configured provider fails. A single usable, validly cited source is `Limited`; multiple independent or jointly dense/lexical-supported valid citations are `Strong`. The UI presents these labels instead of an uncalibrated model-generated confidence percentage.
 
 ## Memory and prompt safety
 

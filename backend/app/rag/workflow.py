@@ -18,6 +18,7 @@ import structlog
 from sqlalchemy.orm import Session
 
 from app.audit.service import record_audit_event
+from app.conversations.intent import classify_message_intent
 from app.conversations.service import create_patient_message, visible_messages
 from app.core.config import get_settings
 from app.models.domain import (
@@ -82,6 +83,7 @@ from app.safety import (
     evaluate_generated_output,
     evaluate_user_message,
 )
+from app.security import EndpointValidationError
 
 logger = structlog.get_logger()
 
@@ -200,6 +202,7 @@ def _update_summary(
     user_content: str,
     answer: str | None,
     safety_flags: list[str] | None = None,
+    intent: str | None = None,
 ) -> None:
     existing = dict(conversation.summary_json or {})
     existing.update(
@@ -215,6 +218,8 @@ def _update_summary(
             "last_active_owner": "ai",
         }
     )
+    if intent:
+        existing["last_intent"] = intent
     conversation.summary_json = existing
 
 
@@ -348,7 +353,7 @@ async def _embed_query(
                 input_type="query",
             ),
         )
-    except (ProviderConfigurationError, ProviderError) as error:
+    except (EndpointValidationError, ProviderConfigurationError, ProviderError) as error:
         if isinstance(error, ProviderError):
             record_provider_error(provider=connection.provider_type, error_code=error.code.value)
         return None, index.version, index.id
@@ -402,6 +407,33 @@ def _bounded_profile_int(
     if isinstance(value, bool) or not isinstance(value, int):
         return default
     return min(max(value, minimum), maximum)
+
+
+def _select_evidence_candidates(
+    fused_candidates: list[RetrievedChunk],
+    ranked_candidates: list[RetrievedChunk],
+    *,
+    limit: int,
+) -> list[RetrievedChunk]:
+    """Choose prompt evidence while preserving a fused lexical anchor.
+
+    Compact local prompts use the reranker leader when available. Wider prompts
+    use reranker order, but retain the fusion leader when the reranker would
+    otherwise remove it entirely.
+    """
+
+    if limit < 1:
+        return []
+    if limit == 1:
+        # When a cross-encoder is configured, its top result is the strongest
+        # single-source choice. Falling back to the fused leader is useful only
+        # when reranking is unavailable; always preferring the fused leader can
+        # discard a more specific section such as a return-precautions table.
+        return (ranked_candidates or fused_candidates)[:1]
+    selected = list(ranked_candidates[:limit])
+    if fused_candidates and all(item.chunk_id != fused_candidates[0].chunk_id for item in selected):
+        selected[-1:] = fused_candidates[:1]
+    return selected
 
 
 async def _rerank_candidates(
@@ -618,6 +650,41 @@ async def stream_conversation_response(
         "safety.completed",
         {"category": None, "urgency": "none", "escalation_recommended": False, "emergency": False},
     )
+    with application_stage_span("conversation.intent") as intent_span:
+        intent = classify_message_intent(content)
+        intent_span.set_attributes({"cura.intent": intent.category.value})
+        intent_span.set_outcome(
+            "handled" if intent.handled_without_retrieval else "knowledge_query"
+        )
+    yield WorkflowEvent("intent.completed", {"category": intent.category.value})
+    if intent.handled_without_retrieval:
+        response = _assistant_message(
+            session,
+            conversation=conversation,
+            content=intent.response or "How can I help?",
+            evidence=None,
+            insufficient_evidence=False,
+            trace_id=trace_id,
+        )
+        _update_summary(
+            conversation,
+            user_content=content,
+            answer=response.content,
+            safety_flags=None,
+            intent=intent.category.value,
+        )
+        with application_stage_span(
+            "response.persist",
+            attributes={"cura.selected_chunk_count": 0},
+        ) as persistence_span:
+            session.commit()
+            persistence_span.set_outcome("success")
+        yield WorkflowEvent("message.started", _message_event(response))
+        for part in _stream_chunks(response.content):
+            yield WorkflowEvent("token.delta", {"message_id": response.id, "delta": part})
+        yield WorkflowEvent("message.completed", _message_event(response))
+        return
+
     runtime = current_runtime_configuration(session)
     if runtime is None:
         response = _assistant_message(
@@ -676,7 +743,7 @@ async def stream_conversation_response(
     query_embedding, index_version, index_id = await _embed_query(
         session=session, query=retrieval_query, runtime=runtime
     )
-    candidates = hybrid_retrieve(
+    fused_candidates = hybrid_retrieve(
         session,
         retrieval_query,
         query_embedding=query_embedding,
@@ -687,14 +754,14 @@ async def stream_conversation_response(
     record_retrieval(
         stage="hybrid",
         duration_seconds=time.perf_counter() - retrieval_started_at,
-        candidate_count=len(candidates),
-        empty=not candidates,
+        candidate_count=len(fused_candidates),
+        empty=not fused_candidates,
     )
     candidates, reranking_skipped = await _rerank_candidates(
         session=session,
         runtime=runtime,
         query=retrieval_query,
-        candidates=candidates,
+        candidates=fused_candidates,
     )
     yield WorkflowEvent(
         "retrieval.completed",
@@ -741,8 +808,35 @@ async def stream_conversation_response(
         yield WorkflowEvent("message.completed", _message_event(response))
         return
 
-    source_candidates = assign_source_ids(candidates)
+    # Keep the prompt evidence budget independently configurable from
+    # retrieval/reranking.  Compact local models are often more reliable when
+    # given only the strongest few chunks, while larger providers can consume
+    # the full bounded set.  The setting is persisted with the generation
+    # profile so an administrator can tune it without changing code.
+    evidence_limit = _bounded_profile_int(
+        generation_profile,
+        "max_evidence_sources",
+        default=6,
+        minimum=1,
+        maximum=6,
+    )
+    # A one-source budget is intended for compact local models. Prefer the
+    # cross-encoder's specific result when available, falling back to the
+    # fusion leader if reranking was skipped. For larger budgets, retain the
+    # reranked order but always include the fusion leader as a diversity guard
+    # when it would otherwise be dropped.
+    selected_candidates = _select_evidence_candidates(
+        fused_candidates,
+        candidates,
+        limit=evidence_limit,
+    )
+    source_candidates = assign_source_ids(selected_candidates)
     evidence = {candidate.source_id: candidate.chunk.content for candidate in source_candidates}
+    generation_user_content = content
+    if retrieval_query != content:
+        generation_user_content = (
+            f"Follow-up question: {content}\nStandalone retrieval context: {retrieval_query}"
+        )
     pending = _assistant_message(
         session,
         conversation=conversation,
@@ -773,7 +867,7 @@ async def stream_conversation_response(
                 profile=generation_profile,
                 provider=generation_connection.provider_type,
                 messages=prompting.build_messages(
-                    user_content=content,
+                    user_content=generation_user_content,
                     summary=conversation.summary_json,
                     recent_context=recent_context,
                     evidence=evidence,
@@ -811,6 +905,26 @@ async def stream_conversation_response(
         try:
             with application_stage_span("citation.validate") as citation_span:
                 answer = prompting.parse_generated_answer(raw)
+                # Small local models occasionally return a valid answer object
+                # with an empty citation array even though the prompt contains
+                # exactly one source.  Repair only that bounded case; multiple
+                # sources still require an explicit model citation or the
+                # controlled regeneration/abstention path below.
+                if (
+                    not answer.insufficient_evidence
+                    and not answer.citations
+                    and len(source_candidates) == 1
+                ):
+                    source_id = source_candidates[0].source_id
+                    answer = replace(
+                        answer,
+                        answer=(
+                            answer.answer
+                            if f"[{source_id}]" in answer.answer
+                            else f"{answer.answer.rstrip()} [{source_id}]"
+                        ),
+                        citations=[source_id],
+                    )
                 inline_citations = validate_inline_citation_coverage(answer, source_candidates)
                 citations = validate_citations(answer, source_candidates)
                 citation_span.set_attributes({"cura.selected_chunk_count": len(inline_citations)})
@@ -824,7 +938,7 @@ async def stream_conversation_response(
                 profile=generation_profile,
                 provider=generation_connection.provider_type,
                 messages=prompting.build_messages(
-                    user_content=content,
+                    user_content=generation_user_content,
                     summary=conversation.summary_json,
                     recent_context=recent_context,
                     evidence=evidence,

@@ -49,6 +49,18 @@ def create_app() -> FastAPI:
         lifespan=lifespan,
     )
     app.add_middleware(TrustedHostMiddleware, allowed_hosts=settings.parsed_allowed_hosts)
+    app.add_middleware(RequestLimitMiddleware, settings=settings)
+    app.add_middleware(
+        InMemoryRateLimitMiddleware,
+        requests_per_minute=settings.rate_limit_requests_per_minute,
+    )
+    app.add_middleware(SecurityHeadersMiddleware)
+    app.add_middleware(RequestContextMiddleware)
+    # Keep CORS outermost so browser clients also receive the CORS headers on
+    # responses produced by rate limiting, request-size validation, or other
+    # security middleware.  Without this ordering a legitimate 429/413 is
+    # surfaced as a misleading browser "CORS error" and the UI cannot show
+    # the actual service response.
     app.add_middleware(
         CORSMiddleware,
         allow_origins=settings.parsed_cors_origins,
@@ -57,13 +69,6 @@ def create_app() -> FastAPI:
         allow_headers=["Authorization", "Content-Type", "X-Request-ID"],
         expose_headers=["X-Request-ID", "X-Trace-ID"],
     )
-    app.add_middleware(RequestLimitMiddleware, settings=settings)
-    app.add_middleware(
-        InMemoryRateLimitMiddleware,
-        requests_per_minute=settings.rate_limit_requests_per_minute,
-    )
-    app.add_middleware(SecurityHeadersMiddleware)
-    app.add_middleware(RequestContextMiddleware)
     app.include_router(root_router)
     app.include_router(api_router)
     instrument_application(app, engine=engine, settings=settings)

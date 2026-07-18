@@ -139,16 +139,20 @@ matching Compose profiles before starting the stack:
 CURA_LOCAL_RUNTIME_ALLOWLIST=ollama,infinity,vllm,hugging_face_local
 
 # Docker Compose consumes this automatically during `docker compose up`.
-COMPOSE_PROFILES=ollama,local-embeddings,local-vllm
+# vLLM is fixed and resident; enable local-embeddings only when Infinity is
+# the selected embedding service.
+COMPOSE_PROFILES=ollama,local-vllm
 
-# Required only for native Hugging Face embeddings in the app containers.
+# Required for native Hugging Face Transformers generation or embeddings.
 CURA_UV_EXTRAS=--extra local-ml
 ~~~
 
-Then apply the new deployment configuration:
+Then apply the new deployment configuration. The Make target also removes
+containers belonging to profiles that were disabled in `.env`, so stale GPU
+models do not remain resident after switching from Infinity to vLLM (or back):
 
 ~~~bash
-docker compose up --build -d
+make deploy
 ~~~
 
 Use only the methods supported by the host. For example, an Ollama-only
@@ -156,23 +160,31 @@ deployment sets `CURA_LOCAL_RUNTIME_ALLOWLIST=ollama` and
 `COMPOSE_PROFILES=ollama`. The API independently enforces the allowlist, so a
 saved or hand-crafted request cannot configure a disabled local runtime.
 
-Ollama starts ready to accept an administrator-selected model. In **Admin →
-Provider setup**, create the Ollama connection using the internal URL
-`http://ollama:11434`, then pull the requested model and discover it; model
-weights remain in the private Compose volume. Infinity and vLLM instead load
-their configured models at process startup, so set the following `.env`
-variables before Compose starts them:
+Ollama starts as a private daemon with the quantized GGUF model
+`hf.co/unsloth/Qwen3.5-0.8B-GGUF:Q4_K_M` stored on disk. This is the balanced
+Q4_K_M variant of the Unsloth `Qwen3.5-0.8B-GGUF` repository. It keeps no
+model in VRAM between requests by default and loads one lazily when inference begins.
+In **Admin → Provider setup**, search the public Ollama catalog or inspect the
+running API, save an Ollama connection using `http://ollama:11434`, and
+explicitly pull another candidate when you want to change the model. The
+browser never controls Docker. vLLM instead loads its fixed role models at
+process startup, while native Hugging Face loads lazily in the backend. Set
+the following `.env` variables before Compose starts them:
 
 ~~~dotenv
 INFINITY_EMBEDDING_MODEL=Alibaba-NLP/gte-Qwen2-1.5B-instruct
 INFINITY_DEVICE=cuda
 INFINITY_DTYPE=bfloat16
 INFINITY_BATCH_SIZE=4
-VLLM_CHAT_MODEL=Qwen/Qwen2.5-1.5B-Instruct
-VLLM_CHAT_GPU_MEMORY_UTILIZATION=0.30
+OLLAMA_DEFAULT_MODEL=hf.co/unsloth/Qwen3.5-0.8B-GGUF:Q4_K_M
+OLLAMA_KEEP_ALIVE=0
+OLLAMA_MAX_LOADED_MODELS=1
+VLLM_CHAT_MODEL=Qwen/Qwen3.5-0.8B
+VLLM_CHAT_GPU_MEMORY_UTILIZATION=0.24
 VLLM_CHAT_MAX_MODEL_LEN=4096
-VLLM_EMBEDDING_MODEL=BAAI/bge-small-en-v1.5
-VLLM_EMBEDDING_GPU_MEMORY_UTILIZATION=0.08
+VLLM_EMBEDDING_MODEL=Alibaba-NLP/gte-Qwen2-1.5B-instruct
+VLLM_EMBEDDING_GPU_MEMORY_UTILIZATION=0.20
+VLLM_EMBEDDING_MAX_MODEL_LEN=8192
 VLLM_RERANKER_MODEL=BAAI/bge-reranker-v2-m3
 VLLM_RERANKER_GPU_MEMORY_UTILIZATION=0.11
 HF_TOKEN=
@@ -180,7 +192,11 @@ HF_TOKEN=
 
 Changing an Infinity or vLLM model is a deployment change: update `.env` and
 recreate the relevant service. Cura never tries to launch or restart a model
-container from an admin browser. Use `http://infinity:7997` for Infinity v2
+container from an admin browser. Changing an Ollama model is a runtime pull
+through the already-running Ollama API and does not require a Compose restart;
+the daemon loads the selected model only when it receives a request and
+unloads it after the configured keep-alive period.
+Use `http://infinity:7997` for Infinity v2
 (it serves native `GET /models` and `POST /embeddings` at the root),
 `http://vllm-chat:8000/v1`, `http://vllm-embeddings:8000/v1`, or
 `http://vllm-reranker:8000/v1` in Provider setup. The reranker is optional;
@@ -188,10 +204,14 @@ when it is unavailable or unconfigured, Cura preserves RRF ordering and
 records the skip rather than switching providers.
 
 Compose explicitly passes the NVIDIA GPU to enabled local model services. The
-vLLM defaults reserve 30%, 8%, and 11% of a shared GPU for chat, embedding,
-and reranking respectively while Infinity runs GTE. This is deliberately
-conservative for a 16 GB card and leaves room for a selected Ollama model.
-Raise a reservation only after measuring available VRAM.
+vLLM defaults reserve 24%, 20%, and 11% for resident chat, embedding, and
+reranking roles. Ollama is a separate lazy daemon and Infinity is not started
+by `local-vllm`; this prevents duplicate GTE residency when vLLM is selected.
+Raise a reservation only after measuring available VRAM, or disable an
+optional runtime profile when the GPU cannot host all services together.
+
+The chat and embedding services use vLLM eager execution so a first deployment
+does not wait indefinitely for CUDA graph compilation on a shared GPU.
 
 The vLLM embedding and reranker services use vLLM's `pooling` runner. vLLM
 selects the embedding or score endpoint from each pooling model's metadata;
@@ -208,10 +228,15 @@ settings: changing any retrieval-affecting setting requires a new index.
 
 For a dedicated local embedding service, enable `infinity` in
 `CURA_LOCAL_RUNTIME_ALLOWLIST` and `local-embeddings` in `COMPOSE_PROFILES`.
+Infinity requires a model at process startup, so it is deliberately an
+explicit alternative to resident vLLM embeddings rather than a lazy companion
+service. Do not enable both profiles on a constrained GPU unless the capacity
+has been measured. `local-vllm` starts chat before embeddings and keeps all
+three fixed vLLM roles resident.
 For native in-process use instead, enable `hugging_face_local` and set
 `CURA_UV_EXTRAS=--extra local-ml` before building. The optional dependency is
-deliberately not part of the small default image. Both choices use the same
-index-versioning and privacy controls.
+deliberately not part of the small default image and loads on first use. All
+choices use the same index-versioning and privacy controls.
 
 ## Local development and verification
 
