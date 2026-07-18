@@ -5,7 +5,7 @@ import { RoleGate } from "@/components/role-gate";
 export default function KnowledgeBasePage() {
   return (
     <AppShell>
-      <RoleGate allowedRoles={["admin"]}>
+      <RoleGate allowedRoles={["admin", "moderator"]}>
         <KnowledgeBaseWorkspace />
       </RoleGate>
     </AppShell>

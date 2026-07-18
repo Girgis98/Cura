@@ -5,7 +5,6 @@ import { AlertTriangle, Copy, MessageCircleMore, Send, Square, ThumbsDown, Thumb
 
 import { useAuth } from "@/components/auth-provider";
 import { Button } from "@/components/ui/button";
-import { Card, CardContent, CardHeader } from "@/components/ui/card";
 import { StatusBadge } from "@/components/ui/status-badge";
 import { Textarea } from "@/components/ui/textarea";
 import { apiRequest, isAbortError, isApiError } from "@/lib/api";
@@ -18,11 +17,14 @@ import { parseSseJson, streamSse } from "@/lib/sse";
 import type {
   Citation,
   Conversation,
+  ConversationListResponse,
   ConversationMessage,
   ConversationMessagesResponse,
   ConversationResponse,
   ConversationState,
   ConversationWithEventResponse,
+  KnowledgeBase,
+  KnowledgeBaseListResponse,
   PublicUser,
   SafetyOutcome
 } from "@/lib/types";
@@ -403,6 +405,9 @@ function MessageBubble({
 export function ChatWorkspace() {
   const { session, signOut } = useAuth();
   const [conversation, setConversation] = useState<Conversation | null>(null);
+  const [conversations, setConversations] = useState<Conversation[]>([]);
+  const [spaces, setSpaces] = useState<KnowledgeBase[]>([]);
+  const [selectedKnowledgeBaseId, setSelectedKnowledgeBaseId] = useState<string>("");
   const [messages, setMessages] = useState<ConversationMessage[]>([]);
   const [draft, setDraft] = useState("");
   const [error, setError] = useState<string | null>(null);
@@ -416,6 +421,7 @@ export function ChatWorkspace() {
   const abortControllerRef = useRef<AbortController | null>(null);
 
   const accessToken = session?.accessToken;
+  const selectedKnowledgeBase = spaces.find((space) => space.id === selectedKnowledgeBaseId) ?? null;
   const isReadOnly = conversation?.state === "CLOSED";
   const banner = conversation ? handoffBanner(conversation.state) : null;
   const isHumanOwned = conversation?.state === "HUMAN_ACTIVE";
@@ -448,6 +454,14 @@ export function ChatWorkspace() {
     [accessToken]
   );
 
+  const loadConversationHistory = useCallback(async () => {
+    if (!accessToken) {
+      return;
+    }
+    const response = await apiRequest<ConversationListResponse>("/conversations", { accessToken });
+    setConversations(response.items);
+  }, [accessToken]);
+
   useEffect(() => {
     if (!accessToken) {
       return;
@@ -477,6 +491,34 @@ export function ChatWorkspace() {
   }, [accessToken, signOut]);
 
   useEffect(() => {
+    if (!accessToken) {
+      return;
+    }
+    let active = true;
+    void Promise.all([
+      apiRequest<KnowledgeBaseListResponse>("/knowledge-bases", { accessToken }),
+      apiRequest<ConversationListResponse>("/conversations", { accessToken })
+    ])
+      .then(([spaceResponse, conversationResponse]) => {
+        if (!active) return;
+        setSpaces(spaceResponse.items);
+        setConversations(conversationResponse.items);
+        const savedId = window.sessionStorage.getItem("cura.selectedKnowledgeBaseId");
+        if (savedId && spaceResponse.items.some((space) => space.id === savedId)) {
+          setSelectedKnowledgeBaseId(savedId);
+        }
+      })
+      .catch((requestError: unknown) => {
+        if (active) {
+          setError(isApiError(requestError) ? requestError.message : "Unable to load knowledge bases.");
+        }
+      });
+    return () => {
+      active = false;
+    };
+  }, [accessToken]);
+
+  useEffect(() => {
     if (!conversation || !accessToken || !handoffStates.has(conversation.state)) {
       return;
     }
@@ -504,14 +546,46 @@ export function ChatWorkspace() {
     if (!accessToken) {
       throw new Error("Sign in to start a conversation.");
     }
+    if (!selectedKnowledgeBaseId) {
+      throw new Error("Select an approved knowledge base before starting a conversation.");
+    }
 
     const response = await apiRequest<ConversationResponse>("/conversations", {
       method: "POST",
       accessToken,
-      json: {}
+      json: { knowledge_base_id: selectedKnowledgeBaseId }
     });
     setConversation(response.conversation);
+    setConversations((current) => [response.conversation, ...current]);
     return response.conversation;
+  }
+
+  async function selectConversation(item: Conversation) {
+    setConversation(item);
+    setSelectedKnowledgeBaseId(item.knowledge_base_id);
+    setMessages([]);
+    setLatestSafety(null);
+    setError(null);
+    try {
+      await loadMessages(item.id);
+    } catch (requestError) {
+      setError(isApiError(requestError) ? requestError.message : "Unable to load that conversation.");
+    }
+  }
+
+  function selectKnowledgeBase(knowledgeBaseId: string) {
+    setSelectedKnowledgeBaseId(knowledgeBaseId);
+    window.sessionStorage.setItem("cura.selectedKnowledgeBaseId", knowledgeBaseId);
+    setConversation(null);
+    setMessages([]);
+    setLatestSafety(null);
+  }
+
+  function startNewConversation() {
+    setConversation(null);
+    setMessages([]);
+    setLatestSafety(null);
+    setError(null);
   }
 
   function appendToken(conversationId: string, messageId: string, delta: string) {
@@ -709,6 +783,9 @@ export function ChatWorkspace() {
   }
 
   const composerPlaceholder = useMemo(() => {
+    if (!selectedKnowledgeBase) {
+      return "Select an approved knowledge base before asking a question.";
+    }
     if (isReadOnly) {
       return "This conversation is closed.";
     }
@@ -716,66 +793,153 @@ export function ChatWorkspace() {
       return "Send a message to the healthcare representative…";
     }
     return "Ask a question about the approved knowledge base…";
-  }, [isHumanOwned, isReadOnly]);
+  }, [isHumanOwned, isReadOnly, selectedKnowledgeBase]);
 
   return (
-    <div className="space-y-5">
-      <Card>
-        <CardHeader className="space-y-3">
+    <div className="flex min-h-[calc(100vh-9rem)] flex-col gap-4 lg:flex-row lg:gap-5">
+      <aside className="shrink-0 lg:w-64">
+        <div className="rounded-xl border border-slate-200 bg-white p-3">
+          <div className="mb-2 flex items-center justify-between gap-2">
+            <h2 className="text-sm font-semibold text-ink">Conversations</h2>
+            <Button
+              type="button"
+              variant="ghost"
+              size="small"
+              onClick={() => void loadConversationHistory()}
+              disabled={isSending}
+            >
+              Refresh
+            </Button>
+          </div>
+          <div className="flex gap-2 overflow-x-auto pb-1 lg:max-h-[calc(100vh-14rem)] lg:flex-col lg:overflow-y-auto lg:overflow-x-hidden lg:pb-0">
+            {conversations.map((item) => {
+              const space = spaces.find((candidate) => candidate.id === item.knowledge_base_id);
+              const selected = conversation?.id === item.id;
+              return (
+                <button
+                  key={item.id}
+                  type="button"
+                  onClick={() => void selectConversation(item)}
+                  disabled={isSending}
+                  className={cn(
+                    "min-w-[12rem] shrink-0 rounded-lg border px-3 py-2 text-left text-sm lg:min-w-0 lg:w-full",
+                    selected
+                      ? "border-teal bg-teal text-white"
+                      : "border-slate-200 bg-white text-ink hover:bg-mist"
+                  )}
+                >
+                  <span className="block truncate font-medium">
+                    {space?.name ?? "Knowledge base"}
+                  </span>
+                  <span className={cn("mt-0.5 block text-xs", selected ? "text-teal-50" : "text-slate-500")}>
+                    {formatDateTime(item.updated_at)}
+                  </span>
+                </button>
+              );
+            })}
+            {conversations.length === 0 ? (
+              <p className="px-1 text-sm text-slate-600">No previous conversations yet.</p>
+            ) : null}
+          </div>
+        </div>
+      </aside>
+
+      <section className="flex min-h-[32rem] min-w-0 flex-1 flex-col overflow-hidden rounded-xl border border-slate-200 bg-white">
+        <header className="shrink-0 space-y-3 border-b border-slate-100 px-4 py-3 sm:px-5">
           <div className="flex flex-wrap items-start justify-between gap-3">
             <div>
-              <p className="text-sm font-semibold text-teal">Patient workspace</p>
-              <h1 className="text-2xl font-bold text-ink">Cura health information assistant</h1>
+              <h1 className="text-xl font-bold text-ink sm:text-2xl">
+                Cura health information assistant
+              </h1>
+              <p className="mt-1 text-sm text-slate-600">
+                General health information from an approved knowledge base — not a diagnosis.
+              </p>
             </div>
             <div className="flex flex-wrap gap-2">
               <StatusBadge tone={conversation ? stateTone(conversation.state) : "info"}>
                 {conversation ? conversationStateLabel(conversation.state) : "Ready to begin"}
               </StatusBadge>
-              <StatusBadge tone="info">Knowledge-base evidence</StatusBadge>
-              <StatusBadge tone={serviceStatus === "available" ? "positive" : serviceStatus === "unavailable" ? "danger" : "warning"}>
+              <StatusBadge
+                tone={
+                  serviceStatus === "available"
+                    ? "positive"
+                    : serviceStatus === "unavailable"
+                      ? "danger"
+                      : "warning"
+                }
+              >
                 Service {serviceStatus}
               </StatusBadge>
             </div>
           </div>
-          <p className="text-sm leading-6 text-slate-700">
-            This assistant provides general health information from the available knowledge base.
-            It does not provide a medical diagnosis and is not a substitute for a licensed healthcare professional.
-          </p>
-        </CardHeader>
-      </Card>
+          <div className="flex flex-wrap items-end gap-3">
+            <label className="grid min-w-0 flex-1 gap-1 text-sm font-medium text-ink sm:max-w-sm">
+              Knowledge base
+              <select
+                className="h-10 w-full rounded-md border border-slate-300 bg-white px-3 text-sm"
+                value={selectedKnowledgeBaseId}
+                onChange={(event) => selectKnowledgeBase(event.target.value)}
+                disabled={isSending}
+              >
+                <option value="">Choose an approved knowledge base</option>
+                {spaces
+                  .filter((space) => space.status === "published")
+                  .map((space) => (
+                    <option key={space.id} value={space.id}>
+                      {space.name}
+                    </option>
+                  ))}
+              </select>
+            </label>
+            <Button
+              type="button"
+              variant="secondary"
+              onClick={startNewConversation}
+              disabled={!selectedKnowledgeBase || isSending}
+            >
+              New conversation
+            </Button>
+          </div>
+        </header>
 
-      {banner ? (
-        <section className="rounded-xl border border-amber-200 bg-amber-50 p-4 text-sm leading-6 text-amber-950" aria-live="polite">
-          {banner}
-        </section>
-      ) : null}
+        {banner ? (
+          <div
+            className="shrink-0 border-b border-amber-200 bg-amber-50 px-4 py-3 text-sm leading-6 text-amber-950 sm:px-5"
+            aria-live="polite"
+          >
+            {banner}
+          </div>
+        ) : null}
 
-      {latestSafety?.urgency === "urgent" || latestSafety?.urgency === "emergency" ? (
-        <section role="alert" className="rounded-xl border-2 border-safety bg-orange-50 p-5 text-safety">
-          <div className="flex items-start gap-3">
-            <AlertTriangle className="mt-0.5 h-5 w-5 shrink-0" aria-hidden="true" />
-            <div>
-              <h2 className="font-bold">Please seek urgent professional help</h2>
-              <p className="mt-1 text-sm leading-6">
-                {latestSafety.user_message ??
-                  "If this may be an emergency, contact local emergency services or a qualified healthcare professional now."}
-              </p>
+        {latestSafety?.urgency === "urgent" || latestSafety?.urgency === "emergency" ? (
+          <div
+            role="alert"
+            className="shrink-0 border-b-2 border-safety bg-orange-50 px-4 py-4 text-safety sm:px-5"
+          >
+            <div className="flex items-start gap-3">
+              <AlertTriangle className="mt-0.5 h-5 w-5 shrink-0" aria-hidden="true" />
+              <div>
+                <h2 className="font-bold">Please seek urgent professional help</h2>
+                <p className="mt-1 text-sm leading-6">
+                  {latestSafety.user_message ??
+                    "If this may be an emergency, contact local emergency services or a qualified healthcare professional now."}
+                </p>
+              </div>
             </div>
           </div>
-        </section>
-      ) : null}
+        ) : null}
 
-      {error ? (
-        <p role="alert" className="rounded-lg bg-red-50 p-4 text-sm text-red-800">
-          {error}
-        </p>
-      ) : null}
+        {error ? (
+          <p role="alert" className="shrink-0 border-b border-red-100 bg-red-50 px-4 py-3 text-sm text-red-800 sm:px-5">
+            {error}
+          </p>
+        ) : null}
 
-      <Card>
-        <CardContent className="space-y-4 p-4 sm:p-6">
+        <div className="min-h-0 flex-1 space-y-4 overflow-y-auto px-4 py-4 sm:px-5">
           {messages.length === 0 ? (
             <div className="rounded-lg border border-dashed border-slate-300 bg-mist p-8 text-center text-sm leading-6 text-slate-700">
-              Start a conversation when you are ready. Cura will cite approved sources when evidence is available.
+              Start a conversation when you are ready. Cura will cite approved sources when evidence is
+              available.
             </div>
           ) : (
             <div className="space-y-4" aria-live="polite">
@@ -784,55 +948,65 @@ export function ChatWorkspace() {
                   key={message.id}
                   message={message}
                   feedback={feedback[message.id]}
-                  onFeedback={(value) => setFeedback((current) => ({ ...current, [message.id]: value }))}
+                  onFeedback={(value) =>
+                    setFeedback((current) => ({ ...current, [message.id]: value }))
+                  }
                 />
               ))}
             </div>
           )}
-        </CardContent>
-      </Card>
+        </div>
 
-      <Card>
-        <CardContent className="p-4 sm:p-6">
-          <form className="space-y-3" onSubmit={submitMessage}>
-            <label className="block text-sm font-semibold text-ink" htmlFor="chat-message">
-              Your message
-            </label>
-            <Textarea
-              id="chat-message"
-              value={draft}
-              onChange={(event) => setDraft(event.target.value)}
-              placeholder={composerPlaceholder}
-              disabled={isReadOnly || isSending}
-              maxLength={12_000}
-              required
-            />
-            <div className="flex flex-wrap items-center justify-between gap-3">
-              <Button
-                type="button"
-                variant="secondary"
-                onClick={requestHuman}
-                disabled={isReadOnly || isSending || conversation?.state === "HUMAN_QUEUED" || isHumanOwned}
-              >
-                <MessageCircleMore className="mr-2 h-4 w-4" aria-hidden="true" />
-                Talk to a representative
-              </Button>
-              <div className="flex gap-2">
-                {isSending ? (
-                  <Button type="button" variant="secondary" onClick={stopGeneration}>
-                    <Square className="mr-2 h-3.5 w-3.5" aria-hidden="true" />
-                    Stop generation
-                  </Button>
-                ) : null}
-                <Button type="submit" disabled={!draft.trim() || isReadOnly || isSending}>
-                  <Send className="mr-2 h-4 w-4" aria-hidden="true" />
-                  Send
+        <form
+          className="shrink-0 space-y-3 border-t border-slate-100 bg-white px-4 py-4 sm:px-5"
+          onSubmit={submitMessage}
+        >
+          <label className="block text-sm font-semibold text-ink" htmlFor="chat-message">
+            Your message
+          </label>
+          <Textarea
+            id="chat-message"
+            value={draft}
+            onChange={(event) => setDraft(event.target.value)}
+            placeholder={composerPlaceholder}
+            disabled={isReadOnly || isSending || !selectedKnowledgeBase}
+            maxLength={12_000}
+            required
+          />
+          <div className="flex flex-wrap items-center justify-between gap-3">
+            <Button
+              type="button"
+              variant="secondary"
+              onClick={requestHuman}
+              disabled={
+                !selectedKnowledgeBase ||
+                isReadOnly ||
+                isSending ||
+                conversation?.state === "HUMAN_QUEUED" ||
+                isHumanOwned
+              }
+            >
+              <MessageCircleMore className="mr-2 h-4 w-4" aria-hidden="true" />
+              Talk to a representative
+            </Button>
+            <div className="flex gap-2">
+              {isSending ? (
+                <Button type="button" variant="secondary" onClick={stopGeneration}>
+                  <Square className="mr-2 h-3.5 w-3.5" aria-hidden="true" />
+                  Stop generation
                 </Button>
-              </div>
+              ) : null}
+              <Button
+                type="submit"
+                disabled={!draft.trim() || !selectedKnowledgeBase || isReadOnly || isSending}
+              >
+                <Send className="mr-2 h-4 w-4" aria-hidden="true" />
+                Send
+              </Button>
             </div>
-          </form>
-        </CardContent>
-      </Card>
+          </div>
+        </form>
+      </section>
     </div>
   );
 }

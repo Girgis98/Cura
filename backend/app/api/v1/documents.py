@@ -17,6 +17,7 @@ from app.ingestion.service import (
     queue_reindex,
 )
 from app.ingestion.storage import DocumentStorage, UploadValidationError, validate_upload
+from app.knowledge_bases.service import KnowledgeBaseAccessError, ensure_space_access
 from app.models.domain import Document, DocumentChunk
 from app.models.enums import DocumentStatus
 from app.models.user import User, UserRole
@@ -29,14 +30,15 @@ from app.schemas.documents import (
 )
 
 router = APIRouter(prefix="/documents", tags=["knowledge base"])
-_admin_only = require_roles(UserRole.ADMIN)
-AdminOnly = Annotated[User, Depends(_admin_only)]
+_staff_only = require_roles(UserRole.ADMIN, UserRole.MODERATOR)
+StaffOnly = Annotated[User, Depends(_staff_only)]
 DbSession = Annotated[Session, Depends(get_db)]
 
 
 def _document_public(document: Document) -> DocumentPublic:
     return DocumentPublic(
         id=document.id,
+        knowledge_base_id=document.knowledge_base_id,
         title=document.title,
         filename=document.filename,
         version=document.version,
@@ -62,9 +64,10 @@ def _document_or_404(session: Session, document_id: str) -> Document:
 
 @router.post("", response_model=DocumentResponse, status_code=status.HTTP_202_ACCEPTED)
 async def upload_document(
-    current_user: AdminOnly,
+    current_user: StaffOnly,
     session: DbSession,
     file: Annotated[UploadFile, File(...)],
+    knowledge_base_id: Annotated[str, Form(min_length=1, max_length=36)],
     title: Annotated[str, Form(max_length=500)] = "",
     collection: Annotated[str, Form(max_length=120)] = "default",
     language: Annotated[str | None, Form(max_length=32)] = None,
@@ -75,6 +78,12 @@ async def upload_document(
     content = await file.read(settings.max_upload_bytes + 1)
     await file.close()
     try:
+        ensure_space_access(
+            session,
+            knowledge_base_id=knowledge_base_id,
+            user=current_user,
+            require_published=False,
+        )
         upload = validate_upload(
             filename=file.filename,
             declared_media_type=file.content_type,
@@ -87,6 +96,7 @@ async def upload_document(
             title=title,
             created_by=current_user,
             storage=DocumentStorage(settings.document_storage_path),
+            knowledge_base_id=knowledge_base_id,
             collection=collection,
             language=language,
         )
@@ -100,6 +110,9 @@ async def upload_document(
     except UploadValidationError as error:
         session.rollback()
         raise HTTPException(status_code=422, detail=str(error)) from error
+    except (KnowledgeBaseAccessError, LookupError) as error:
+        session.rollback()
+        raise HTTPException(status_code=403, detail="Knowledge base is not available") from error
     except Exception:
         session.rollback()
         raise
@@ -108,7 +121,7 @@ async def upload_document(
 
 @router.get("", response_model=DocumentListResponse)
 def list_documents(
-    current_user: AdminOnly,
+    current_user: StaffOnly,
     session: DbSession,
     limit: Annotated[int, Query(ge=1, le=100)] = 100,
 ) -> DocumentListResponse:
@@ -127,7 +140,7 @@ def list_documents(
 @router.get("/{document_id}", response_model=DocumentResponse)
 def read_document(
     document_id: str,
-    current_user: AdminOnly,
+    current_user: StaffOnly,
     session: DbSession,
 ) -> DocumentResponse:
     del current_user
@@ -137,7 +150,7 @@ def read_document(
 @router.get("/{document_id}/preview", response_model=DocumentPreviewResponse)
 def preview_document(
     document_id: str,
-    current_user: AdminOnly,
+    current_user: StaffOnly,
     session: DbSession,
 ) -> DocumentPreviewResponse:
     del current_user
@@ -174,7 +187,7 @@ def preview_document(
 )
 def reindex_document(
     document_id: str,
-    current_user: AdminOnly,
+    current_user: StaffOnly,
     session: DbSession,
 ) -> DocumentResponse:
     document = _document_or_404(session, document_id)
@@ -187,7 +200,7 @@ def reindex_document(
 @router.post("/{document_id}/disable", response_model=DocumentResponse)
 def disable_document_route(
     document_id: str,
-    current_user: AdminOnly,
+    current_user: StaffOnly,
     session: DbSession,
 ) -> DocumentResponse:
     document = _document_or_404(session, document_id)
@@ -200,7 +213,7 @@ def disable_document_route(
 @router.delete("/{document_id}", status_code=status.HTTP_204_NO_CONTENT)
 def delete_document_route(
     document_id: str,
-    current_user: AdminOnly,
+    current_user: StaffOnly,
     session: DbSession,
 ) -> None:
     document = _document_or_404(session, document_id)

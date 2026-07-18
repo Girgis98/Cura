@@ -25,6 +25,8 @@ services:
   backend:
     build:
       context: ./backend
+      args:
+        CURA_UV_EXTRAS: ${CURA_UV_EXTRAS:-}
     environment:
       CURA_ENVIRONMENT: ${CURA_ENVIRONMENT:-development}
       CURA_DATABASE_URL: postgresql+psycopg://${POSTGRES_USER:-cura}:${POSTGRES_PASSWORD:-cura-local-development-only}@postgres:5432/${POSTGRES_DB:-cura}
@@ -34,6 +36,9 @@ services:
       CURA_ALLOWED_HOSTS: ${CURA_ALLOWED_HOSTS:-localhost,127.0.0.1,backend,testserver}
       CURA_DOCUMENT_STORAGE_PATH: /data/documents
       CURA_OTLP_ENDPOINT: ${CURA_OTLP_ENDPOINT:-}
+      CURA_REVIEW_AGENT_CAN_APPROVE: ${CURA_REVIEW_AGENT_CAN_APPROVE:-false}
+      CURA_LOCAL_EMBEDDING_MODEL: ${CURA_LOCAL_EMBEDDING_MODEL:-Alibaba-NLP/gte-Qwen2-1.5B-instruct}
+      CURA_LOCAL_EMBEDDING_MAX_INPUT_TOKENS: ${CURA_LOCAL_EMBEDDING_MAX_INPUT_TOKENS:-8192}
       CURA_LANGFUSE_ENABLED: ${CURA_LANGFUSE_ENABLED:-false}
       CURA_LANGFUSE_HOST: ${CURA_LANGFUSE_HOST:-}
       CURA_LANGFUSE_PUBLIC_KEY: ${CURA_LANGFUSE_PUBLIC_KEY:-}
@@ -59,6 +64,8 @@ services:
   worker:
     build:
       context: ./backend
+      args:
+        CURA_UV_EXTRAS: ${CURA_UV_EXTRAS:-}
     command: ["run-ingestion-worker"]
     environment:
       CURA_ENVIRONMENT: ${CURA_ENVIRONMENT:-development}
@@ -66,6 +73,15 @@ services:
       CURA_RUN_MIGRATIONS: "false"
       CURA_DOCUMENT_STORAGE_PATH: /data/documents
       CURA_CREDENTIAL_ENCRYPTION_KEY: ${CURA_CREDENTIAL_ENCRYPTION_KEY:-}
+      CURA_OTLP_ENDPOINT: ${CURA_OTLP_ENDPOINT:-}
+      CURA_LANGFUSE_ENABLED: ${CURA_LANGFUSE_ENABLED:-false}
+      CURA_LANGFUSE_HOST: ${CURA_LANGFUSE_HOST:-}
+      CURA_LANGFUSE_PUBLIC_KEY: ${CURA_LANGFUSE_PUBLIC_KEY:-}
+      CURA_LANGFUSE_SECRET_KEY: ${CURA_LANGFUSE_SECRET_KEY:-}
+      CURA_LANGFUSE_TIMEOUT_SECONDS: ${CURA_LANGFUSE_TIMEOUT_SECONDS:-5}
+      CURA_LANGFUSE_SAMPLE_RATE: ${CURA_LANGFUSE_SAMPLE_RATE:-1.0}
+      CURA_LOCAL_EMBEDDING_MODEL: ${CURA_LOCAL_EMBEDDING_MODEL:-Alibaba-NLP/gte-Qwen2-1.5B-instruct}
+      CURA_LOCAL_EMBEDDING_MAX_INPUT_TOKENS: ${CURA_LOCAL_EMBEDDING_MAX_INPUT_TOKENS:-8192}
     depends_on:
       backend:
         condition: service_healthy
@@ -88,6 +104,31 @@ services:
     profiles: ["ollama"]
     volumes:
       - ollama_data:/root/.ollama
+
+  # Dedicated opt-in local embeddings. It stays internal to the Compose
+  # network and uses the requested GTE model by default.
+  infinity:
+    image: michaelf34/infinity:latest
+    profiles: ["local-embeddings"]
+    command:
+      [
+        "v2",
+        "--model-id",
+        "${INFINITY_EMBEDDING_MODEL:-Alibaba-NLP/gte-Qwen2-1.5B-instruct}",
+        "--port",
+        "7997",
+        "--batch-size",
+        "${INFINITY_BATCH_SIZE:-16}",
+        "--device",
+        "${INFINITY_DEVICE:-cuda}",
+        "--dtype",
+        "${INFINITY_DTYPE:-bfloat16}"
+      ]
+    environment:
+      HF_TOKEN: ${HF_TOKEN:-}
+      INFINITY_ANONYMOUS_USAGE_STATS: "0"
+    volumes:
+      - infinity_model_cache:/app/.cache
 
   # These services are intentionally opt-in: each model role is isolated so a
   # chat model, embedding model, and cross-encoder do not contend for the same
@@ -153,3 +194,4 @@ volumes:
   document_data:
   ollama_data:
   vllm_model_cache:
+  infinity_model_cache:

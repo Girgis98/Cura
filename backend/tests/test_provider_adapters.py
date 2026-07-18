@@ -4,7 +4,7 @@ import ipaddress
 
 import pytest
 import respx
-from app.providers.adapters import OpenAICompatibleAdapter
+from app.providers.adapters import NativeHuggingFaceEmbeddingAdapter, OpenAICompatibleAdapter
 from app.providers.base import (
     ChatMessage,
     ChatMessageRole,
@@ -168,3 +168,20 @@ async def test_openai_compatible_adapter_reports_absent_reranker_as_optional_cap
         )
 
     assert error.value.code is ProviderErrorCode.UNSUPPORTED_CAPABILITY
+
+
+@pytest.mark.asyncio()
+async def test_native_hugging_face_adapter_advertises_the_configured_gte_model_without_loading_it() -> (
+    None
+):
+    adapter = NativeHuggingFaceEmbeddingAdapter(
+        default_model="Alibaba-NLP/gte-Qwen2-1.5B-instruct",
+        default_max_input_tokens=8_192,
+    )
+
+    models = await adapter.discover_models()
+
+    assert models[0].model_id == "Alibaba-NLP/gte-Qwen2-1.5B-instruct"
+    assert models[0].capabilities.embeddings is True
+    assert models[0].capabilities.embedding_dimensions == 1_536
+    assert models[0].capabilities.context_window == 32_000

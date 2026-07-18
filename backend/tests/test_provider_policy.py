@@ -37,6 +37,8 @@ def test_catalog_contains_full_and_descriptor_provider_scope() -> None:
         ProviderType.OPENROUTER,
         ProviderType.GROQ,
         ProviderType.OLLAMA,
+        ProviderType.HUGGING_FACE_LOCAL,
+        ProviderType.INFINITY,
         ProviderType.VLLM,
         ProviderType.OPENAI_COMPATIBLE,
         ProviderType.MISTRAL,
@@ -49,6 +51,8 @@ def test_catalog_contains_full_and_descriptor_provider_scope() -> None:
 
     assert expected <= {descriptor.provider_type for descriptor in CATALOG_DESCRIPTORS}
     assert DEFAULT_PROVIDER_REGISTRY.get(ProviderType.OLLAMA).is_local
+    assert DEFAULT_PROVIDER_REGISTRY.get(ProviderType.HUGGING_FACE_LOCAL).is_local
+    assert DEFAULT_PROVIDER_REGISTRY.get(ProviderType.INFINITY).is_local
     openrouter = DEFAULT_PROVIDER_REGISTRY.get("openrouter")
     assert openrouter.integration_family is ProviderIntegrationFamily.GATEWAY
     assert ProviderRole.RERANKING in DEFAULT_PROVIDER_REGISTRY.get(ProviderType.VLLM).roles

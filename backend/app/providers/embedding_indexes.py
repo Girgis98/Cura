@@ -153,9 +153,11 @@ def embed_document_chunks(
                 texts=texts,
                 settings=EmbeddingSettings(
                     batch_size=_positive_int(profile.settings_json.get("batch_size"), 32),
+                    max_input_length=_embedding_input_limit(profile.settings_json, settings),
                     normalize=index.normalization,
                     document_prefix=index.document_prefix or "",
                     query_prefix=index.query_prefix or "",
+                    input_type="document",
                 ),
             )
         )
@@ -365,4 +367,16 @@ def _optional_string(value: object) -> str | None:
 
 
 def _positive_int(value: object, default: int) -> int:
-    return value if isinstance(value, int) and value > 0 else default
+    return (
+        value if isinstance(value, int) and not isinstance(value, bool) and value > 0 else default
+    )
+
+
+def _embedding_input_limit(profile_settings: dict[str, object], settings: Settings | None) -> int:
+    """Bound input to the configured model window without trusting profile JSON."""
+
+    active_settings = settings or get_settings()
+    configured = _positive_int(
+        profile_settings.get("max_input_length"), active_settings.local_embedding_max_input_tokens
+    )
+    return min(configured, 32_768)

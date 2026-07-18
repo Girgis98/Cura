@@ -38,7 +38,12 @@ from app.observability.metrics import (
     record_provider_validation_failure,
     set_provider_connection_health,
 )
-from app.providers.adapters import GeminiAdapter, OllamaAdapter, OpenAICompatibleAdapter
+from app.providers.adapters import (
+    GeminiAdapter,
+    NativeHuggingFaceEmbeddingAdapter,
+    OllamaAdapter,
+    OpenAICompatibleAdapter,
+)
 from app.providers.base import (
     ChatMessage,
     EmbeddingSettings,
@@ -107,6 +112,7 @@ _DEFAULT_BASE_URLS: dict[ProviderType, str] = {
     ProviderType.GEMINI: "https://generativelanguage.googleapis.com/v1beta",
     ProviderType.OLLAMA: "http://ollama:11434",
     ProviderType.VLLM: "http://vllm-chat:8000/v1",
+    ProviderType.INFINITY: "http://infinity:7997/v1",
 }
 
 _SECRET_CONNECTION_FIELDS = frozenset({"api_key", "api_token", "bearer_token"})
@@ -398,11 +404,11 @@ def create_connection(
     return connection
 
 
-def _local_openai_policy(settings: Settings) -> EndpointPolicy:
+def _local_openai_policy(settings: Settings, *, ports: frozenset[int]) -> EndpointPolicy:
     return EndpointPolicy(
         allowed_https_ports=frozenset({443}),
         allowed_http_hosts=settings.parsed_provider_internal_hosts,
-        allowed_http_ports=frozenset({8000}),
+        allowed_http_ports=ports,
         allowed_internal_hosts=settings.parsed_provider_internal_hosts,
     )
 
@@ -417,6 +423,14 @@ def adapter_for_connection(
         provider_type = ProviderType(connection.provider_type)
     except ValueError as error:  # pragma: no cover - DB constrained by catalog service
         raise ProviderConfigurationError("The provider type is unsupported") from error
+    if provider_type is ProviderType.HUGGING_FACE_LOCAL:
+        connection_settings = connection.connection_settings_json or {}
+        device = connection_settings.get("device")
+        return NativeHuggingFaceEmbeddingAdapter(
+            default_model=active_settings.local_embedding_model,
+            default_max_input_tokens=active_settings.local_embedding_max_input_tokens,
+            device=device if isinstance(device, str) and device else None,
+        )
     if not connection.base_url:
         raise ProviderConfigurationError("This provider requires a configured endpoint")
     credential = _decrypt_credential(connection, settings=active_settings)
@@ -428,7 +442,13 @@ def adapter_for_connection(
         return OpenAICompatibleAdapter(
             base_url=connection.base_url,
             api_key=credential,
-            endpoint_policy=_local_openai_policy(active_settings),
+            endpoint_policy=_local_openai_policy(active_settings, ports=frozenset({8000})),
+        )
+    if provider_type is ProviderType.INFINITY:
+        return OpenAICompatibleAdapter(
+            base_url=connection.base_url,
+            api_key=credential,
+            endpoint_policy=_local_openai_policy(active_settings, ports=frozenset({7997})),
         )
     extra_headers = None
     if provider_type is ProviderType.OPENROUTER:

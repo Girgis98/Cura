@@ -91,6 +91,11 @@ def _scoped_statement(
                 _scope_values(effective_scope.collections),
             ),
             (
+                "scope_knowledge_base_ids",
+                "d.knowledge_base_id",
+                _scope_values(effective_scope.knowledge_base_ids),
+            ),
+            (
                 "scope_languages",
                 "d.language",
                 _scope_values(effective_scope.languages),
@@ -145,7 +150,9 @@ def lexical_retrieve(
                ts_rank_cd(c.search_vector, websearch_to_tsquery('simple', :query)) AS score
         FROM document_chunks AS c
         JOIN documents AS d ON d.id = c.document_id
+        JOIN knowledge_bases AS kb ON kb.id = d.knowledge_base_id
         WHERE d.status = 'ready'
+          AND kb.status = 'published'
           AND c.search_vector @@ websearch_to_tsquery('simple', :query)
           /* retrieval_scope */
         ORDER BY score DESC, c.id
@@ -190,8 +197,10 @@ def dense_retrieve(
         FROM chunk_embeddings AS e
         JOIN document_chunks AS c ON c.id = e.chunk_id
         JOIN documents AS d ON d.id = c.document_id
+        JOIN knowledge_bases AS kb ON kb.id = d.knowledge_base_id
         WHERE e.embedding_index_id = :embedding_index_id
           AND d.status = 'ready'
+          AND kb.status = 'published'
           /* retrieval_scope */
         ORDER BY e.embedding <=> CAST(:embedding AS vector), c.id
         LIMIT :top_k

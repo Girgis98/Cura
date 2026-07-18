@@ -10,6 +10,8 @@ from app.models.user import User, UserRole, UserStatus
 DEMO_USERS: tuple[tuple[str, str, UserRole], ...] = (
     ("patient@cura.example.com", "Demo Patient", UserRole.PATIENT),
     ("agent@cura.example.com", "Demo Agent", UserRole.AGENT),
+    ("moderator@cura.example.com", "Demo Moderator", UserRole.MODERATOR),
+    ("review@cura.example.com", "Demo Review Agent", UserRole.REVIEW_AGENT),
     ("admin@cura.example.com", "Demo Administrator", UserRole.ADMIN),
 )
 

@@ -13,6 +13,8 @@ import type { UserRole } from "@/lib/types";
 const destinationByRole: Record<UserRole, string> = {
   patient: "/chat",
   agent: "/agent",
+  moderator: "/admin/knowledge-base",
+  review_agent: "/review",
   admin: "/admin"
 };
 
@@ -40,12 +42,12 @@ export function LoginForm() {
   }
 
   return (
-    <Card className="mx-auto max-w-md">
+    <Card className="mx-auto w-full max-w-md">
       <CardHeader>
-        <p className="text-sm font-medium text-teal">Cura foundation</p>
-        <h1 className="text-2xl font-bold text-ink">Sign in to the synthetic demo</h1>
+        <p className="text-3xl font-bold tracking-tight text-ink">Cura</p>
+        <h1 className="text-xl font-semibold text-slate-800">Sign in to the synthetic demo</h1>
         <p className="text-sm text-slate-600">
-          The token remains in browser memory and disappears when this page reloads.
+          Demo credentials are pre-filled. The token stays in memory and clears on reload.
         </p>
       </CardHeader>
       <CardContent>

@@ -8,6 +8,7 @@ from pydantic import BaseModel, Field, field_validator
 
 class DocumentPublic(BaseModel):
     id: str
+    knowledge_base_id: str | None = None
     title: str
     filename: str
     version: int
@@ -49,6 +50,7 @@ class DocumentPreviewResponse(BaseModel):
 
 
 class RetrievalTestRequest(BaseModel):
+    knowledge_base_id: Annotated[str, Field(min_length=1, max_length=36)]
     query: Annotated[str, Field(min_length=1, max_length=4_000)]
     index_version: Annotated[int | None, Field(ge=1)] = None
     top_k: Annotated[int, Field(default=5, ge=1, le=20)] = 5

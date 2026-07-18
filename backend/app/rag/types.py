@@ -19,6 +19,7 @@ class RetrievalScope:
     """
 
     collections: frozenset[str] | None = None
+    knowledge_base_ids: frozenset[str] | None = None
     languages: frozenset[str] | None = None
     access_policies: frozenset[str] | None = None
     document_versions: frozenset[int] | None = None
@@ -35,6 +36,15 @@ class RetrievalScope:
                 self.collections,
                 field_name="collections",
                 max_length=self._MAX_COLLECTION_OR_POLICY_LENGTH,
+            ),
+        )
+        object.__setattr__(
+            self,
+            "knowledge_base_ids",
+            self._normalise_strings(
+                self.knowledge_base_ids,
+                field_name="knowledge_base_ids",
+                max_length=36,
             ),
         )
         object.__setattr__(
@@ -110,6 +120,7 @@ class RetrievalScope:
             values is not None and not values
             for values in (
                 self.collections,
+                self.knowledge_base_ids,
                 self.languages,
                 self.access_policies,
                 self.document_versions,

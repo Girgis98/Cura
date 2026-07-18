@@ -11,6 +11,10 @@ services:
     environment:
       CURA_OTLP_ENDPOINT: http://otel-collector:4318/v1/traces
 
+  worker:
+    environment:
+      CURA_OTLP_ENDPOINT: http://otel-collector:4318/v1/traces
+
   otel-collector:
     image: otel/opentelemetry-collector-contrib:0.153.0
     profiles: ["observability"]

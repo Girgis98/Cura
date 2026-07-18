@@ -33,7 +33,10 @@ class Settings(BaseSettings):
     max_upload_bytes: int = Field(default=26_214_400, ge=1_024, le=104_857_600)
     document_storage_path: str = "/data/documents"
     credential_encryption_key: SecretStr | None = None
-    provider_internal_hosts: str = "ollama,vllm-chat,vllm-embeddings,vllm-reranker"
+    provider_internal_hosts: str = "ollama,vllm-chat,vllm-embeddings,vllm-reranker,infinity"
+    local_embedding_model: str = "Alibaba-NLP/gte-Qwen2-1.5B-instruct"
+    local_embedding_max_input_tokens: int = Field(default=8_192, ge=256, le=32_768)
+    pending_review_retention_days: int = Field(default=30, ge=0, le=3_650)
     rate_limit_requests_per_minute: int = Field(default=60, ge=1, le=10_000)
     otel_service_name: str = Field(default="cura-backend", min_length=1, max_length=120)
     otlp_endpoint: str | None = None
@@ -43,6 +46,7 @@ class Settings(BaseSettings):
     langfuse_secret_key: SecretStr | None = None
     langfuse_timeout_seconds: int = Field(default=5, ge=1, le=30)
     langfuse_sample_rate: float = Field(default=1.0, ge=0.0, le=1.0)
+    review_agent_can_approve: bool = False
     seed_demo_users: bool = False
     demo_user_password: SecretStr = SecretStr("demo-password-2026")
 

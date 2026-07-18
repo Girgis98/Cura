@@ -23,6 +23,8 @@ class ProviderType(StrEnum):
     OPENROUTER = "openrouter"
     GROQ = "groq"
     OLLAMA = "ollama"
+    HUGGING_FACE_LOCAL = "hugging_face_local"
+    INFINITY = "infinity"
     VLLM = "vllm"
     OPENAI_COMPATIBLE = "openai_compatible"
     MISTRAL = "mistral"
@@ -149,6 +151,7 @@ class EmbeddingSettings:
     normalize: bool | None = None
     query_prefix: str = ""
     document_prefix: str = ""
+    input_type: str = "document"
 
 
 @dataclass(frozen=True)

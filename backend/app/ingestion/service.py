@@ -23,6 +23,7 @@ def create_queued_document(
     title: str,
     created_by: User,
     storage: DocumentStorage,
+    knowledge_base_id: str,
     collection: str = "default",
     language: str | None = None,
 ) -> Document:
@@ -31,6 +32,7 @@ def create_queued_document(
     duplicate = session.scalar(
         select(Document).where(
             Document.checksum == upload.checksum,
+            Document.knowledge_base_id == knowledge_base_id,
             Document.status != DocumentStatus.DELETED,
         )
     )
@@ -44,6 +46,7 @@ def create_queued_document(
         status=DocumentStatus.QUEUED,
         mime_type=upload.media_type,
         storage_path="pending",
+        knowledge_base_id=knowledge_base_id,
         collection=collection[:120] or "default",
         language=language[:32] if language else None,
         created_by=created_by.id,
@@ -69,6 +72,74 @@ def create_queued_document(
         resource_id=document.id,
         actor_id=created_by.id,
         metadata={
+            "checksum_prefix": upload.checksum[:12],
+            "mime_type": upload.media_type,
+            "content_bytes": len(upload.content),
+        },
+    )
+    session.flush()
+    return document
+
+
+def create_pending_review_document(
+    session: Session,
+    *,
+    upload: ValidatedUpload,
+    title: str,
+    created_by: User,
+    knowledge_base_request_id: str,
+    storage: DocumentStorage,
+    language: str | None = None,
+) -> Document:
+    """Store a request attachment outside any searchable knowledge base.
+
+    There is intentionally no ``IngestionJob`` here.  The review service is
+    the only boundary allowed to attach the document to a space and enqueue
+    processing after a successful approval decision.
+    """
+
+    duplicate = session.scalar(
+        select(Document).where(
+            Document.checksum == upload.checksum,
+            Document.knowledge_base_request_id == knowledge_base_request_id,
+            Document.status != DocumentStatus.DELETED,
+        )
+    )
+    if duplicate is not None:
+        raise DuplicateDocumentError("An identical document is already attached to this request")
+    normalized_title = " ".join(title.split()) or Path(upload.filename).stem
+    document = Document(
+        title=normalized_title[:500],
+        filename=upload.filename,
+        checksum=upload.checksum,
+        status=DocumentStatus.PENDING_REVIEW,
+        mime_type=upload.media_type,
+        storage_path="pending",
+        knowledge_base_request_id=knowledge_base_request_id,
+        collection="pending-review",
+        language=language[:32] if language else None,
+        created_by=created_by.id,
+    )
+    session.add(document)
+    session.flush()
+    try:
+        document.storage_path = storage.write(
+            document_id=document.id,
+            checksum=upload.checksum,
+            suffix=Path(upload.filename).suffix,
+            content=upload.content,
+        )
+    except Exception:
+        session.delete(document)
+        raise
+    record_audit_event(
+        session,
+        action="knowledge_base_request.document_uploaded",
+        resource_type="knowledge_base_request",
+        resource_id=knowledge_base_request_id,
+        actor_id=created_by.id,
+        metadata={
+            "document_id": document.id,
             "checksum_prefix": upload.checksum[:12],
             "mime_type": upload.media_type,
             "content_bytes": len(upload.content),

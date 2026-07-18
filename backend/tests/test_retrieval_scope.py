@@ -24,6 +24,7 @@ def test_retrieval_scope_defaults_to_unrestricted_knowledge_base() -> None:
     scope = RetrievalScope()
 
     assert scope.collections is None
+    assert scope.knowledge_base_ids is None
     assert scope.languages is None
     assert scope.access_policies is None
     assert scope.document_versions is None
@@ -42,6 +43,7 @@ def test_explicit_empty_allow_list_fails_closed() -> None:
 
 def test_scope_values_are_normalised_and_bounded() -> None:
     scope = RetrievalScope(
+        knowledge_base_ids=frozenset({" kb-1 ", "kb-1"}),
         collections=frozenset({" patient-faq ", "patient-faq"}),
         languages=frozenset({"en"}),
         access_policies=frozenset({"patient"}),
@@ -49,6 +51,7 @@ def test_scope_values_are_normalised_and_bounded() -> None:
     )
 
     assert scope.collections == frozenset({"patient-faq"})
+    assert scope.knowledge_base_ids == frozenset({"kb-1"})
     assert scope.languages == frozenset({"en"})
     assert scope.access_policies == frozenset({"patient"})
     assert scope.document_versions == frozenset({1, 2})

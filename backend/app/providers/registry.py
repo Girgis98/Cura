@@ -92,6 +92,7 @@ _GENERATION = frozenset(
 )
 _GENERATION_AND_EMBEDDINGS = _GENERATION | frozenset({ProviderRole.EMBEDDINGS})
 _LOCAL_ALL = _GENERATION_AND_EMBEDDINGS | frozenset({ProviderRole.RERANKING})
+_EMBEDDINGS = frozenset({ProviderRole.EMBEDDINGS})
 
 CATALOG_DESCRIPTORS: tuple[ProviderDescriptor, ...] = (
     _descriptor(
@@ -149,6 +150,24 @@ CATALOG_DESCRIPTORS: tuple[ProviderDescriptor, ...] = (
         _GENERATION_AND_EMBEDDINGS,
         AccessTier.LOCAL,
         ("base_url", "api_key"),
+        is_local=True,
+    ),
+    _descriptor(
+        ProviderType.HUGGING_FACE_LOCAL,
+        "Hugging Face local embeddings",
+        ProviderIntegrationFamily.SPECIAL,
+        _EMBEDDINGS,
+        AccessTier.LOCAL,
+        ("device",),
+        is_local=True,
+    ),
+    _descriptor(
+        ProviderType.INFINITY,
+        "Infinity embeddings",
+        ProviderIntegrationFamily.OPENAI_COMPATIBLE,
+        _EMBEDDINGS,
+        AccessTier.LOCAL,
+        ("base_url",),
         is_local=True,
     ),
     _descriptor(

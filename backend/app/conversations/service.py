@@ -25,8 +25,8 @@ class ConversationAccessError(PermissionError):
     """An authenticated actor does not own the requested conversation."""
 
 
-def create_conversation(session: Session, *, user: User) -> Conversation:
-    conversation = Conversation(user_id=user.id)
+def create_conversation(session: Session, *, user: User, knowledge_base_id: str) -> Conversation:
+    conversation = Conversation(user_id=user.id, knowledge_base_id=knowledge_base_id)
     session.add(conversation)
     session.flush()
     return conversation
@@ -94,6 +94,7 @@ def conversation_public(session: Session, conversation: Conversation) -> Convers
     )
     return ConversationPublic(
         id=conversation.id,
+        knowledge_base_id=conversation.knowledge_base_id,
         state=conversation.state.value.upper(),
         assigned_agent=(
             ConversationAgentPublic(id=assigned_agent.id, display_name=assigned_agent.display_name)

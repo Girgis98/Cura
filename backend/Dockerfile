@@ -2,6 +2,8 @@ FROM ghcr.io/astral-sh/uv:0.11.7 AS uv
 
 FROM python:3.11-slim
 
+ARG CURA_UV_EXTRAS=""
+
 ENV PYTHONDONTWRITEBYTECODE=1
 ENV PYTHONUNBUFFERED=1
 ENV UV_COMPILE_BYTECODE=1
@@ -11,7 +13,7 @@ WORKDIR /app
 
 COPY --from=uv /uv /uvx /bin/
 COPY pyproject.toml uv.lock ./
-RUN uv sync --frozen --no-dev --no-install-project
+RUN uv sync --frozen --no-dev --no-install-project ${CURA_UV_EXTRAS}
 
 RUN groupadd --system --gid 10001 cura \
     && useradd --system --uid 10001 --gid cura --create-home cura \

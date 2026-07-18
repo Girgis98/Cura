@@ -15,7 +15,12 @@ from app.ingestion.normalization import normalize_document
 from app.ingestion.parsers import DocumentParseError, parse_document
 from app.ingestion.scanner import scan_document
 from app.ingestion.storage import DocumentStorage
-from app.models.domain import Document, DocumentChunk, IngestionJob
+from app.knowledge_bases.service import (
+    finalize_request_processing,
+    ingestion_settings,
+    purge_expired_pending_review_documents,
+)
+from app.models.domain import Document, DocumentChunk, IngestionJob, KnowledgeBase
 from app.models.enums import DocumentStatus, EmbeddingIndexStatus, IngestionJobStatus
 from app.observability import application_stage_span
 from app.observability.metrics import record_ingestion, record_prompt_injection
@@ -106,7 +111,20 @@ def process_one_job(session: Session, *, settings: Settings) -> bool:
                 "ingestion.chunk",
                 attributes={"cura.document_format": document.mime_type},
             ) as chunk_span:
-                parsed_chunks = chunk_document(normalized.document)
+                # A space may use narrower settings, but never controls parser
+                # behavior or whether a pending request becomes indexable.
+                space = (
+                    session.get(KnowledgeBase, document.knowledge_base_id)
+                    if document.knowledge_base_id
+                    else None
+                )
+                configured_chunking = ingestion_settings(space)
+                parsed_chunks = chunk_document(
+                    normalized.document,
+                    chunk_size_tokens=configured_chunking.chunk_size_tokens,
+                    chunk_overlap_tokens=configured_chunking.chunk_overlap_tokens,
+                    minimum_chunk_tokens=configured_chunking.minimum_chunk_tokens,
+                )
                 chunk_span.set_attributes({"cura.chunk_count": len(parsed_chunks)})
                 chunk_span.set_outcome("success")
             for chunk in parsed_chunks:
@@ -183,6 +201,9 @@ def process_one_job(session: Session, *, settings: Settings) -> bool:
             },
         )
         session.flush()
+        if document.knowledge_base_request_id:
+            finalize_request_processing(session, request_id=document.knowledge_base_request_id)
+        session.flush()
         record_ingestion(
             document_format=document.mime_type,
             outcome="success",
@@ -254,6 +275,9 @@ def _fail_job(session: Session, *, job: IngestionJob, document: Document, error:
         metadata={"error_type": type(error).__name__, "error_code": safe_code},
     )
     session.flush()
+    if document.knowledge_base_request_id:
+        finalize_request_processing(session, request_id=document.knowledge_base_request_id)
+    session.flush()
 
 
 def run_worker(*, settings: Settings | None = None, idle_seconds: float = 1.0) -> None:
@@ -261,9 +285,20 @@ def run_worker(*, settings: Settings | None = None, idle_seconds: float = 1.0) -
 
     active_settings = settings or get_settings()
     configure_tracing(active_settings)
+    next_pending_cleanup_at = 0.0
     try:
         while True:
             with SessionLocal.begin() as session:
+                now = time.monotonic()
+                if now >= next_pending_cleanup_at:
+                    purged = purge_expired_pending_review_documents(
+                        session,
+                        storage=DocumentStorage(active_settings.document_storage_path),
+                        retention_days=active_settings.pending_review_retention_days,
+                    )
+                    if purged:
+                        logger.info("knowledge_base_request.pending_files_purged", count=purged)
+                    next_pending_cleanup_at = now + 3_600
                 processed = process_one_job(session, settings=active_settings)
             if not processed:
                 time.sleep(idle_seconds)

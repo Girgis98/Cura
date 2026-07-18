@@ -23,6 +23,7 @@ from sqlalchemy.orm import Session
 
 from app.audit.service import record_audit_event
 from app.conversations.service import create_patient_message, visible_messages
+from app.core.config import get_settings
 from app.models.domain import (
     Conversation,
     Message,
@@ -504,6 +505,13 @@ def _conversation_is_ai_owned(session: Session, conversation: Conversation) -> b
     return conversation.state == ConversationState.AI_ACTIVE
 
 
+def _embedding_input_limit(profile: ModelProfile) -> int:
+    configured = profile.settings_json.get("max_input_length")
+    if isinstance(configured, int) and not isinstance(configured, bool):
+        return min(max(configured, 256), 32_768)
+    return get_settings().local_embedding_max_input_tokens
+
+
 async def _embed_query(
     *,
     session: Session,
@@ -532,9 +540,11 @@ async def _embed_query(
             texts=[text],
             settings=EmbeddingSettings(
                 batch_size=1,
+                max_input_length=_embedding_input_limit(profile),
                 normalize=index.normalization,
                 query_prefix=index.query_prefix or "",
                 document_prefix=index.document_prefix or "",
+                input_type="query",
             ),
         )
     except (ProviderConfigurationError, ProviderError) as error:
@@ -562,7 +572,7 @@ def _runtime_parts(
     return profile, connection
 
 
-def _patient_retrieval_scope(user: User) -> RetrievalScope:
+def _patient_retrieval_scope(*, user: User, conversation: Conversation) -> RetrievalScope:
     """Return the server-owned evidence boundary for a patient request.
 
     The MVP has one private knowledge-base audience.  Keep that audience
@@ -573,7 +583,10 @@ def _patient_retrieval_scope(user: User) -> RetrievalScope:
     """
 
     del user
-    return RetrievalScope(access_policies=frozenset({"default"}))
+    return RetrievalScope(
+        knowledge_base_ids=frozenset({conversation.knowledge_base_id}),
+        access_policies=frozenset({"default"}),
+    )
 
 
 def _bounded_profile_int(
@@ -866,7 +879,7 @@ async def stream_conversation_response(
         query_embedding=query_embedding,
         embedding_index_id=index_id,
         result_limit=15,
-        scope=_patient_retrieval_scope(user),
+        scope=_patient_retrieval_scope(user=user, conversation=conversation),
     )
     record_retrieval(
         stage="hybrid",

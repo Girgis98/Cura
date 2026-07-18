@@ -15,6 +15,9 @@ import type {
   DocumentListResponse,
   DocumentPreview,
   DocumentResponse,
+  KnowledgeBase,
+  KnowledgeBaseListResponse,
+  KnowledgeBaseResponse,
   KnowledgeDocument,
   RetrievalTestResponse
 } from "@/lib/types";
@@ -36,6 +39,10 @@ function statusTone(status: KnowledgeDocument["status"]): "positive" | "warning"
 export function KnowledgeBaseWorkspace() {
   const { session } = useAuth();
   const [documents, setDocuments] = useState<KnowledgeDocument[]>([]);
+  const [spaces, setSpaces] = useState<KnowledgeBase[]>([]);
+  const [selectedKnowledgeBaseId, setSelectedKnowledgeBaseId] = useState("");
+  const [newSpaceName, setNewSpaceName] = useState("");
+  const [newSpaceDescription, setNewSpaceDescription] = useState("");
   const [selectedDocument, setSelectedDocument] = useState<KnowledgeDocument | null>(null);
   const [preview, setPreview] = useState<DocumentPreview | null>(null);
   const [file, setFile] = useState<File | null>(null);
@@ -49,9 +56,14 @@ export function KnowledgeBaseWorkspace() {
   const [error, setError] = useState<string | null>(null);
 
   const accessToken = session?.accessToken;
+  const selectedSpace = spaces.find((space) => space.id === selectedKnowledgeBaseId) ?? null;
+  const scopedDocuments = useMemo(
+    () => documents.filter((document) => document.knowledge_base_id === selectedKnowledgeBaseId),
+    [documents, selectedKnowledgeBaseId]
+  );
   const hasActiveIngestion = useMemo(
-    () => documents.some((document) => document.status === "queued" || document.status === "processing"),
-    [documents]
+    () => scopedDocuments.some((document) => document.status === "queued" || document.status === "processing"),
+    [scopedDocuments]
   );
 
   const loadDocuments = useCallback(async () => {
@@ -65,17 +77,24 @@ export function KnowledgeBaseWorkspace() {
     );
   }, [accessToken]);
 
+  const loadSpaces = useCallback(async () => {
+    if (!accessToken) return;
+    const response = await apiRequest<KnowledgeBaseListResponse>("/knowledge-bases", { accessToken });
+    setSpaces(response.items);
+    setSelectedKnowledgeBaseId((current) => current || response.items[0]?.id || "");
+  }, [accessToken]);
+
   useEffect(() => {
     if (!accessToken) {
       return;
     }
     setLoading(true);
-    void loadDocuments()
+    void Promise.all([loadDocuments(), loadSpaces()])
       .catch((requestError: unknown) => {
         setError(isApiError(requestError) ? requestError.message : "Unable to load documents.");
       })
       .finally(() => setLoading(false));
-  }, [accessToken, loadDocuments]);
+  }, [accessToken, loadDocuments, loadSpaces]);
 
   useEffect(() => {
     if (!hasActiveIngestion) {
@@ -117,6 +136,12 @@ export function KnowledgeBaseWorkspace() {
     setError(null);
     const formData = new FormData();
     formData.set("file", file);
+    if (!selectedKnowledgeBaseId) {
+      setError("Create or select a knowledge-base space before uploading documents.");
+      setWorking(null);
+      return;
+    }
+    formData.set("knowledge_base_id", selectedKnowledgeBaseId);
     formData.set("title", title);
     formData.set("collection", collection || "default");
     if (language.trim()) {
@@ -199,11 +224,55 @@ export function KnowledgeBaseWorkspace() {
       const response = await apiRequest<RetrievalTestResponse>("/retrieval/test", {
         method: "POST",
         accessToken,
-        json: { query: query.trim(), top_k: 5 }
+        json: { knowledge_base_id: selectedKnowledgeBaseId, query: query.trim(), top_k: 5 }
       });
       setResults(response);
     } catch (requestError) {
       setError(isApiError(requestError) ? requestError.message : "Unable to test retrieval.");
+    } finally {
+      setWorking(null);
+    }
+  }
+
+  async function createSpace(event: FormEvent<HTMLFormElement>) {
+    event.preventDefault();
+    if (!accessToken || !newSpaceName.trim()) return;
+    setWorking("create-space");
+    setError(null);
+    try {
+      const response = await apiRequest<KnowledgeBaseResponse>("/knowledge-bases", {
+        method: "POST",
+        accessToken,
+        json: {
+          name: newSpaceName.trim(),
+          description: newSpaceDescription.trim(),
+          visibility: "restricted",
+          access_rules: {}
+        }
+      });
+      setSpaces((current) => [...current, response.knowledge_base].sort((a, b) => a.name.localeCompare(b.name)));
+      setSelectedKnowledgeBaseId(response.knowledge_base.id);
+      setNewSpaceName("");
+      setNewSpaceDescription("");
+    } catch (requestError) {
+      setError(isApiError(requestError) ? requestError.message : "Unable to create the knowledge base.");
+    } finally {
+      setWorking(null);
+    }
+  }
+
+  async function publishSpace() {
+    if (!accessToken || !selectedSpace) return;
+    setWorking("publish-space");
+    setError(null);
+    try {
+      const response = await apiRequest<KnowledgeBaseResponse>(`/knowledge-bases/${selectedSpace.id}/publish`, {
+        method: "POST",
+        accessToken
+      });
+      setSpaces((current) => current.map((space) => space.id === response.knowledge_base.id ? response.knowledge_base : space));
+    } catch (requestError) {
+      setError(isApiError(requestError) ? requestError.message : "Unable to publish the knowledge base.");
     } finally {
       setWorking(null);
     }
@@ -224,6 +293,24 @@ export function KnowledgeBaseWorkspace() {
           {error}
         </p>
       ) : null}
+
+      <Card>
+        <CardHeader>
+          <p className="text-sm font-semibold text-teal">Knowledge-base space</p>
+          <h2 className="text-lg font-bold">Create, prepare, and publish a space</h2>
+        </CardHeader>
+        <CardContent className="grid gap-5 lg:grid-cols-2">
+          <form className="grid gap-3 sm:grid-cols-2" onSubmit={(event) => void createSpace(event)}>
+            <label className="text-sm font-medium text-ink">Space name<Input value={newSpaceName} onChange={(event) => setNewSpaceName(event.target.value)} maxLength={200} required /></label>
+            <label className="text-sm font-medium text-ink">Description<Input value={newSpaceDescription} onChange={(event) => setNewSpaceDescription(event.target.value)} maxLength={4000} /></label>
+            <div className="sm:col-span-2"><Button type="submit" disabled={working !== null}>Create draft space</Button></div>
+          </form>
+          <div className="space-y-3">
+            <label className="block text-sm font-medium text-ink">Selected space<select className="mt-1 h-10 w-full rounded-md border border-slate-300 bg-white px-3 text-sm" value={selectedKnowledgeBaseId} onChange={(event) => setSelectedKnowledgeBaseId(event.target.value)}><option value="">Choose a space</option>{spaces.map((space) => <option key={space.id} value={space.id}>{space.name} · {space.status}</option>)}</select></label>
+            {selectedSpace ? <div className="flex items-center gap-3"><StatusBadge tone={selectedSpace.status === "published" ? "positive" : selectedSpace.status === "processing" ? "warning" : "neutral"}>{selectedSpace.status}</StatusBadge><Button type="button" variant="secondary" onClick={() => void publishSpace()} disabled={working !== null || selectedSpace.status === "published"}>Publish when documents are ready</Button></div> : null}
+          </div>
+        </CardContent>
+      </Card>
 
       <div className="grid gap-6 xl:grid-cols-[22rem_minmax(0,1fr)]">
         <div className="space-y-6">
@@ -255,7 +342,7 @@ export function KnowledgeBaseWorkspace() {
                   Language (optional)
                   <Input value={language} onChange={(event) => setLanguage(event.target.value)} maxLength={32} placeholder="en" />
                 </label>
-                <Button type="submit" className="w-full" disabled={working !== null}>
+                <Button type="submit" className="w-full" disabled={working !== null || !selectedKnowledgeBaseId}>
                   <Upload className="mr-2 h-4 w-4" aria-hidden="true" />
                   {working === "upload" ? "Uploading…" : "Upload document"}
                 </Button>
@@ -271,7 +358,7 @@ export function KnowledgeBaseWorkspace() {
             <CardContent>
               <form className="space-y-3" onSubmit={(event) => void testRetrieval(event)}>
                 <Textarea value={query} onChange={(event) => setQuery(event.target.value)} placeholder="Ask a known question about the documents…" />
-                <Button type="submit" className="w-full" disabled={working !== null || !query.trim()}>
+                <Button type="submit" className="w-full" disabled={working !== null || !query.trim() || !selectedKnowledgeBaseId}>
                   <Search className="mr-2 h-4 w-4" aria-hidden="true" />
                   Test retrieval
                 </Button>
@@ -293,10 +380,10 @@ export function KnowledgeBaseWorkspace() {
             </CardHeader>
             <CardContent className="overflow-x-auto">
               {loading ? <p className="text-sm text-slate-600">Loading documents…</p> : null}
-              {!loading && documents.length === 0 ? (
+              {!loading && scopedDocuments.length === 0 ? (
                 <p className="text-sm leading-6 text-slate-600">No documents have been uploaded yet.</p>
               ) : null}
-              {documents.length > 0 ? (
+              {scopedDocuments.length > 0 ? (
                 <table className="min-w-full text-left text-sm">
                   <thead className="border-b border-slate-200 text-xs uppercase tracking-wide text-slate-500">
                     <tr>
@@ -308,7 +395,7 @@ export function KnowledgeBaseWorkspace() {
                     </tr>
                   </thead>
                   <tbody>
-                    {documents.map((document) => (
+                    {scopedDocuments.map((document) => (
                       <tr
                         key={document.id}
                         className={cn(

@@ -14,6 +14,8 @@ from app.db.base import Base
 class UserRole(StrEnum):
     PATIENT = "patient"
     AGENT = "agent"
+    MODERATOR = "moderator"
+    REVIEW_AGENT = "review_agent"
     ADMIN = "admin"
 
 

@@ -45,6 +45,7 @@ class SafetyLevel(StrEnum):
 
 
 class DocumentStatus(StrEnum):
+    PENDING_REVIEW = "pending_review"
     QUEUED = "queued"
     PROCESSING = "processing"
     READY = "ready"
@@ -110,5 +111,33 @@ class ModelProfileRole(StrEnum):
 class ActorType(StrEnum):
     PATIENT = "patient"
     AGENT = "agent"
+    MODERATOR = "moderator"
+    REVIEW_AGENT = "review_agent"
     ADMIN = "admin"
     SYSTEM = "system"
+
+
+class KnowledgeBaseVisibility(StrEnum):
+    PUBLIC = "public"
+    RESTRICTED = "restricted"
+    PRIVATE = "private"
+
+
+class KnowledgeBaseStatus(StrEnum):
+    DRAFT = "draft"
+    PROCESSING = "processing"
+    PUBLISHED = "published"
+    ARCHIVED = "archived"
+
+
+class KnowledgeBaseRequestState(StrEnum):
+    DRAFT = "draft"
+    SUBMITTED = "submitted"
+    UNDER_REVIEW = "under_review"
+    CHANGES_REQUESTED = "changes_requested"
+    APPROVED = "approved"
+    PROCESSING = "processing"
+    READY = "ready"
+    REJECTED = "rejected"
+    PROCESSING_FAILED = "processing_failed"
+    ARCHIVED = "archived"

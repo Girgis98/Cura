@@ -32,6 +32,7 @@ from app.handoff.service import (
     request_handoff,
     return_to_ai,
 )
+from app.knowledge_bases.service import KnowledgeBaseAccessError, ensure_space_access
 from app.models.domain import Conversation, HandoffEvent, Message
 from app.models.enums import ConversationState, MessageVisibility
 from app.models.user import User, UserRole
@@ -49,6 +50,7 @@ from app.schemas.conversations import (
     ConversationCreateRequest,
     ConversationCreateResponse,
     ConversationDetailResponse,
+    ConversationListResponse,
     ConversationMessagesResponse,
     ConversationWithEventResponse,
     HandoffEventPublic,
@@ -131,11 +133,39 @@ def create_patient_conversation(
     current_user: PatientOnly,
     session: DbSession,
 ) -> ConversationCreateResponse:
-    del payload
-    conversation = create_conversation(session, user=current_user)
+    try:
+        ensure_space_access(
+            session,
+            knowledge_base_id=payload.knowledge_base_id,
+            user=current_user,
+            require_published=True,
+        )
+    except (KnowledgeBaseAccessError, LookupError) as error:
+        raise HTTPException(status_code=403, detail="Knowledge base is not available") from error
+    conversation = create_conversation(
+        session, user=current_user, knowledge_base_id=payload.knowledge_base_id
+    )
     session.commit()
     session.refresh(conversation)
     return ConversationCreateResponse(conversation=conversation_public(session, conversation))
+
+
+@router.get("/conversations", response_model=ConversationListResponse)
+def list_patient_conversations(
+    current_user: PatientOnly,
+    session: DbSession,
+) -> ConversationListResponse:
+    conversations = list(
+        session.scalars(
+            select(Conversation)
+            .where(Conversation.user_id == current_user.id)
+            .order_by(Conversation.updated_at.desc(), Conversation.id.desc())
+            .limit(100)
+        )
+    )
+    return ConversationListResponse(
+        items=[conversation_public(session, conversation) for conversation in conversations]
+    )
 
 
 @router.get("/conversations/{conversation_id}", response_model=ConversationDetailResponse)
@@ -187,7 +217,18 @@ async def create_patient_message_stream(
         conversation = get_patient_conversation(
             session, conversation_id=conversation_id, user_id=current_user.id
         )
-    except (ConversationNotFoundError, ConversationAccessError) as error:
+        ensure_space_access(
+            session,
+            knowledge_base_id=conversation.knowledge_base_id,
+            user=current_user,
+            require_published=True,
+        )
+    except (
+        ConversationNotFoundError,
+        ConversationAccessError,
+        KnowledgeBaseAccessError,
+        LookupError,
+    ) as error:
         raise _not_found_or_forbidden(error) from error
     events = stream_conversation_response(
         session,

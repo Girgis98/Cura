@@ -8,10 +8,13 @@ owns discovery, normalized failures, and streaming compatibility boundaries.
 
 from __future__ import annotations
 
+import asyncio
 import json
+import threading
 from collections.abc import AsyncIterator, Sequence
 from contextlib import asynccontextmanager
 from decimal import Decimal, InvalidOperation
+from importlib import import_module
 from typing import Any
 
 import httpx
@@ -369,6 +372,149 @@ class OpenAICompatibleAdapter:
                 "The provider returned no usable reranking results",
             )
         return results
+
+
+class NativeHuggingFaceEmbeddingAdapter:
+    """Lazy local Sentence Transformers adapter for trusted embedding models.
+
+    The heavyweight model is never loaded by the API process at import time.
+    Administrators can use this adapter in an image synchronized with the
+    ``local-ml`` extra; deployments that prefer a dedicated process can choose
+    the Infinity provider instead without changing index lifecycle behavior.
+    """
+
+    def __init__(
+        self,
+        *,
+        default_model: str,
+        default_max_input_tokens: int,
+        device: str | None = None,
+    ) -> None:
+        self.default_model = default_model
+        self.default_max_input_tokens = default_max_input_tokens
+        self.device = device
+        self._models: dict[str, Any] = {}
+        self._lock = threading.Lock()
+
+    async def discover_models(self) -> list[ProviderModel]:
+        return [
+            ProviderModel(
+                model_id=self.default_model,
+                display_name=self.default_model,
+                capabilities=ModelCapabilities(
+                    embeddings=True,
+                    context_window=32_000,
+                    embedding_dimensions=1_536,
+                    capability_source=CapabilitySource.INTERNAL_CATALOG,
+                ),
+                description="Local Alibaba GTE Qwen2 embedding model",
+            )
+        ]
+
+    async def validate_model(self, model_id: str) -> ModelCapabilities:
+        vector = await self.embed(
+            model_id=model_id,
+            texts=["Embedding validation sample."],
+            settings=EmbeddingSettings(
+                batch_size=1,
+                max_input_length=self.default_max_input_tokens,
+                normalize=True,
+                input_type="document",
+            ),
+        )
+        return ModelCapabilities(
+            embeddings=True,
+            context_window=32_000 if model_id == self.default_model else None,
+            embedding_dimensions=len(vector[0]),
+            capability_source=CapabilitySource.RUNTIME_PROBE,
+        )
+
+    async def embed(
+        self,
+        *,
+        model_id: str,
+        texts: Sequence[str],
+        settings: EmbeddingSettings,
+    ) -> list[list[float]]:
+        if not texts:
+            return []
+        return await asyncio.to_thread(self._embed_sync, model_id, list(texts), settings)
+
+    def _embed_sync(
+        self,
+        model_id: str,
+        texts: list[str],
+        settings: EmbeddingSettings,
+    ) -> list[list[float]]:
+        try:
+            sentence_transformers = import_module("sentence_transformers")
+            sentence_transformer_class = sentence_transformers.SentenceTransformer
+        except ImportError as error:
+            raise ProviderError(
+                ProviderErrorCode.UNSUPPORTED_CAPABILITY,
+                "Native Hugging Face embeddings require the local-ml dependency extra",
+            ) from error
+        try:
+            with self._lock:
+                model = self._models.get(model_id)
+                if model is None:
+                    model = sentence_transformer_class(
+                        model_id,
+                        trust_remote_code=True,
+                        device=self.device,
+                    )
+                    self._models[model_id] = model
+                configured_limit = settings.max_input_length or self.default_max_input_tokens
+                model.max_seq_length = min(max(configured_limit, 1), 32_768)
+                kwargs: dict[str, Any] = {
+                    "batch_size": max(1, settings.batch_size),
+                    "convert_to_numpy": True,
+                    "normalize_embeddings": True
+                    if settings.normalize is None
+                    else settings.normalize,
+                    "show_progress_bar": False,
+                }
+                # The model card defines a query prompt; documents deliberately
+                # stay unprompted.  A server-owned input type avoids guessing
+                # from potentially user-controlled text.
+                if settings.input_type == "query" and model_id == self.default_model:
+                    kwargs["prompt_name"] = "query"
+                embeddings = model.encode(texts, **kwargs)
+        except ProviderError:
+            raise
+        except Exception as error:
+            raise ProviderError(
+                ProviderErrorCode.PROVIDER_UNAVAILABLE,
+                "The local embedding model could not produce vectors",
+            ) from error
+        try:
+            vectors = [list(map(float, vector)) for vector in embeddings]
+        except (TypeError, ValueError) as error:
+            raise ProviderError(
+                ProviderErrorCode.INVALID_PROVIDER_RESPONSE,
+                "The local embedding model returned invalid vectors",
+            ) from error
+        if len(vectors) != len(texts) or not vectors or any(not vector for vector in vectors):
+            raise ProviderError(
+                ProviderErrorCode.INVALID_PROVIDER_RESPONSE,
+                "The local embedding model returned invalid vectors",
+            )
+        return vectors
+
+    async def stream_chat(
+        self,
+        *,
+        model_id: str,
+        messages: Sequence[ChatMessage],
+        settings: GenerationSettings,
+    ) -> AsyncIterator[GenerationEvent]:
+        del model_id, messages, settings
+        if False:  # pragma: no cover - keeps the method an async generator
+            yield GenerationEvent(GenerationEventType.COMPLETED)
+        raise ProviderError(
+            ProviderErrorCode.UNSUPPORTED_CAPABILITY,
+            "The local Hugging Face embedding provider does not generate chat responses",
+        )
 
 
 class OllamaAdapter:

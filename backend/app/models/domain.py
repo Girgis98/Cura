@@ -29,6 +29,9 @@ from app.models.enums import (
     EmbeddingIndexStatus,
     EvidenceLabel,
     IngestionJobStatus,
+    KnowledgeBaseRequestState,
+    KnowledgeBaseStatus,
+    KnowledgeBaseVisibility,
     MessageStatus,
     MessageVisibility,
     ModelProfileRole,
@@ -56,12 +59,159 @@ class Timestamped:
     )
 
 
+class KnowledgeBase(Timestamped, Base):
+    """A server-authorized corpus boundary available to selected users."""
+
+    __tablename__ = "knowledge_bases"
+
+    id: Mapped[str] = mapped_column(String(36), primary_key=True, default=_id)
+    name: Mapped[str] = mapped_column(String(200), nullable=False)
+    description: Mapped[str] = mapped_column(Text, nullable=False, default="")
+    visibility: Mapped[KnowledgeBaseVisibility] = mapped_column(
+        SqlEnum(
+            KnowledgeBaseVisibility,
+            name="knowledge_base_visibility",
+            values_callable=_enum_values,
+        ),
+        nullable=False,
+        default=KnowledgeBaseVisibility.RESTRICTED,
+    )
+    status: Mapped[KnowledgeBaseStatus] = mapped_column(
+        SqlEnum(
+            KnowledgeBaseStatus,
+            name="knowledge_base_status",
+            values_callable=_enum_values,
+        ),
+        nullable=False,
+        default=KnowledgeBaseStatus.DRAFT,
+    )
+    owner_id: Mapped[str | None] = mapped_column(
+        ForeignKey("users.id", ondelete="SET NULL"), nullable=True
+    )
+    created_by: Mapped[str | None] = mapped_column(
+        ForeignKey("users.id", ondelete="SET NULL"), nullable=True
+    )
+    access_rules_json: Mapped[dict[str, object]] = mapped_column(JSON, nullable=False, default=dict)
+    ingestion_settings_json: Mapped[dict[str, object]] = mapped_column(
+        JSON, nullable=False, default=dict
+    )
+    retrieval_settings_json: Mapped[dict[str, object]] = mapped_column(
+        JSON, nullable=False, default=dict
+    )
+    published_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
+    archived_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
+
+
+class KnowledgeBaseMembership(Base):
+    """Explicit grants for restricted spaces; owners/admins are handled server-side."""
+
+    __tablename__ = "knowledge_base_memberships"
+    __table_args__ = (
+        UniqueConstraint("knowledge_base_id", "user_id", name="uq_knowledge_base_membership"),
+    )
+
+    id: Mapped[str] = mapped_column(String(36), primary_key=True, default=_id)
+    knowledge_base_id: Mapped[str] = mapped_column(
+        ForeignKey("knowledge_bases.id", ondelete="CASCADE"), nullable=False
+    )
+    user_id: Mapped[str] = mapped_column(ForeignKey("users.id", ondelete="CASCADE"), nullable=False)
+    created_by: Mapped[str | None] = mapped_column(
+        ForeignKey("users.id", ondelete="SET NULL"), nullable=True
+    )
+    created_at: Mapped[datetime] = mapped_column(
+        DateTime(timezone=True), nullable=False, server_default=func.now()
+    )
+
+
+class KnowledgeBaseRequest(Timestamped, Base):
+    """A user submission that remains isolated until an authorized approval."""
+
+    __tablename__ = "knowledge_base_requests"
+
+    id: Mapped[str] = mapped_column(String(36), primary_key=True, default=_id)
+    requester_id: Mapped[str] = mapped_column(
+        ForeignKey("users.id", ondelete="RESTRICT"), nullable=False
+    )
+    name: Mapped[str] = mapped_column(String(200), nullable=False)
+    description: Mapped[str] = mapped_column(Text, nullable=False, default="")
+    requested_visibility: Mapped[KnowledgeBaseVisibility] = mapped_column(
+        SqlEnum(
+            KnowledgeBaseVisibility,
+            name="knowledge_base_visibility",
+            values_callable=_enum_values,
+        ),
+        nullable=False,
+        default=KnowledgeBaseVisibility.PRIVATE,
+    )
+    access_preferences_json: Mapped[dict[str, object]] = mapped_column(
+        JSON, nullable=False, default=dict
+    )
+    state: Mapped[KnowledgeBaseRequestState] = mapped_column(
+        SqlEnum(
+            KnowledgeBaseRequestState,
+            name="knowledge_base_request_state",
+            values_callable=_enum_values,
+        ),
+        nullable=False,
+        default=KnowledgeBaseRequestState.DRAFT,
+    )
+    reviewer_id: Mapped[str | None] = mapped_column(
+        ForeignKey("users.id", ondelete="SET NULL"), nullable=True
+    )
+    review_reason: Mapped[str | None] = mapped_column(Text, nullable=True)
+    validation_json: Mapped[dict[str, object]] = mapped_column(JSON, nullable=False, default=dict)
+    knowledge_base_id: Mapped[str | None] = mapped_column(
+        ForeignKey("knowledge_bases.id", ondelete="SET NULL"), nullable=True
+    )
+    submitted_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
+    reviewed_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
+
+
+class KnowledgeBaseRequestEvent(Base):
+    """Immutable state/reviewer history for a submitted knowledge-base request."""
+
+    __tablename__ = "knowledge_base_request_events"
+
+    id: Mapped[str] = mapped_column(String(36), primary_key=True, default=_id)
+    request_id: Mapped[str] = mapped_column(
+        ForeignKey("knowledge_base_requests.id", ondelete="CASCADE"), nullable=False
+    )
+    previous_state: Mapped[KnowledgeBaseRequestState | None] = mapped_column(
+        SqlEnum(
+            KnowledgeBaseRequestState,
+            name="knowledge_base_request_state",
+            values_callable=_enum_values,
+        ),
+        nullable=True,
+    )
+    new_state: Mapped[KnowledgeBaseRequestState] = mapped_column(
+        SqlEnum(
+            KnowledgeBaseRequestState,
+            name="knowledge_base_request_state",
+            values_callable=_enum_values,
+        ),
+        nullable=False,
+    )
+    actor_id: Mapped[str | None] = mapped_column(String(36), nullable=True)
+    actor_type: Mapped[ActorType] = mapped_column(
+        SqlEnum(ActorType, name="actor_type", values_callable=_enum_values), nullable=False
+    )
+    reason: Mapped[str | None] = mapped_column(Text, nullable=True)
+    metadata_json: Mapped[dict[str, object]] = mapped_column(JSON, nullable=False, default=dict)
+    created_at: Mapped[datetime] = mapped_column(
+        DateTime(timezone=True), nullable=False, server_default=func.now()
+    )
+
+
 class Conversation(Timestamped, Base):
     __tablename__ = "conversations"
 
     id: Mapped[str] = mapped_column(String(36), primary_key=True, default=_id)
     user_id: Mapped[str] = mapped_column(
         ForeignKey("users.id", ondelete="RESTRICT"), nullable=False
+    )
+    knowledge_base_id: Mapped[str] = mapped_column(
+        ForeignKey("knowledge_bases.id", ondelete="RESTRICT"), nullable=False
     )
     state: Mapped[ConversationState] = mapped_column(
         SqlEnum(ConversationState, name="conversation_state", values_callable=_enum_values),
@@ -143,6 +293,12 @@ class Document(Timestamped, Base):
     )
     mime_type: Mapped[str] = mapped_column(String(255), nullable=False)
     storage_path: Mapped[str] = mapped_column(String(1024), nullable=False)
+    knowledge_base_id: Mapped[str | None] = mapped_column(
+        ForeignKey("knowledge_bases.id", ondelete="SET NULL"), nullable=True, index=True
+    )
+    knowledge_base_request_id: Mapped[str | None] = mapped_column(
+        ForeignKey("knowledge_base_requests.id", ondelete="SET NULL"), nullable=True, index=True
+    )
     collection: Mapped[str] = mapped_column(String(120), nullable=False, default="default")
     language: Mapped[str | None] = mapped_column(String(32), nullable=True)
     access_policy: Mapped[str] = mapped_column(String(120), nullable=False, default="default")

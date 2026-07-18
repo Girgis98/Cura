@@ -1,6 +1,6 @@
 export type IsoDateTime = string;
 
-export type UserRole = "patient" | "agent" | "admin";
+export type UserRole = "patient" | "agent" | "moderator" | "review_agent" | "admin";
 export type UserStatus = "active" | "disabled";
 
 export interface PublicUser {
@@ -43,6 +43,7 @@ export interface ConversationAgent {
 
 export interface Conversation {
   id: string;
+  knowledge_base_id: string;
   state: ConversationState;
   assigned_agent: ConversationAgent | null;
   handoff_reason: string | null;
@@ -102,13 +103,17 @@ export interface ConversationResponse {
   conversation: Conversation;
 }
 
+export interface ConversationListResponse {
+  items: Conversation[];
+}
+
 export interface HandoffEvent {
   id: string;
   conversation_id: string;
   previous_state: ConversationState | null;
   new_state: ConversationState;
   actor_id: string | null;
-  actor_type: "patient" | "agent" | "admin" | "system";
+  actor_type: "patient" | "agent" | "moderator" | "review_agent" | "admin" | "system";
   reason: string | null;
   version: number;
   created_at: IsoDateTime;
@@ -205,10 +210,18 @@ export type ChatStreamEvent =
   | { event: "human.awaiting_reply"; data: ChatStreamHandoffState }
   | { event: "error"; data: ChatStreamError };
 
-export type DocumentStatus = "queued" | "processing" | "ready" | "failed" | "disabled";
+export type DocumentStatus =
+  | "pending_review"
+  | "queued"
+  | "processing"
+  | "ready"
+  | "failed"
+  | "disabled"
+  | "deleted";
 
 export interface KnowledgeDocument {
   id: string;
+  knowledge_base_id: string | null;
   title: string;
   filename: string;
   version: number;
@@ -262,6 +275,113 @@ export interface RetrievalTestResult {
 export interface RetrievalTestResponse {
   items: RetrievalTestResult[];
   index_version: number | null;
+}
+
+export type KnowledgeBaseVisibility = "public" | "restricted" | "private";
+export type KnowledgeBaseStatus = "draft" | "processing" | "published" | "archived";
+export type KnowledgeBaseRequestState =
+  | "draft"
+  | "submitted"
+  | "under_review"
+  | "changes_requested"
+  | "approved"
+  | "processing"
+  | "ready"
+  | "rejected"
+  | "processing_failed"
+  | "archived";
+
+export interface SpaceIngestionSettings {
+  chunk_size_tokens: number;
+  chunk_overlap_tokens: number;
+  minimum_chunk_tokens: number;
+}
+
+export interface SpaceRetrievalSettings {
+  dense_top_k: number;
+  lexical_top_k: number;
+  result_limit: number;
+}
+
+export interface KnowledgeBase {
+  id: string;
+  name: string;
+  description: string;
+  visibility: KnowledgeBaseVisibility;
+  status: KnowledgeBaseStatus;
+  owner_id: string | null;
+  ingestion_settings: SpaceIngestionSettings;
+  retrieval_settings: SpaceRetrievalSettings;
+  published_at: IsoDateTime | null;
+  created_at: IsoDateTime;
+  updated_at: IsoDateTime;
+}
+
+export interface KnowledgeBaseResponse {
+  knowledge_base: KnowledgeBase;
+}
+
+export interface KnowledgeBaseListResponse {
+  items: KnowledgeBase[];
+}
+
+export interface PendingRequestDocument {
+  id: string;
+  title: string;
+  filename: string;
+  mime_type: string;
+  checksum: string;
+  status: DocumentStatus;
+  injection_risk_score: number;
+  failure_reason: string | null;
+  created_at: IsoDateTime;
+}
+
+export interface PendingRequestDocumentPreview {
+  document: PendingRequestDocument;
+  extracted_text: string;
+  page_count: number;
+  parser_name: string;
+  parser_version: string | null;
+}
+
+export interface KnowledgeBaseRequestEvent {
+  id: string;
+  previous_state: KnowledgeBaseRequestState | null;
+  new_state: KnowledgeBaseRequestState;
+  actor_type: string;
+  reason: string | null;
+  created_at: IsoDateTime;
+}
+
+export interface KnowledgeBaseRequest {
+  id: string;
+  name: string;
+  description: string;
+  requested_visibility: KnowledgeBaseVisibility;
+  state: KnowledgeBaseRequestState;
+  requester_id: string;
+  reviewer_id: string | null;
+  review_reason: string | null;
+  knowledge_base_id: string | null;
+  validation: Record<string, unknown>;
+  submitted_at: IsoDateTime | null;
+  reviewed_at: IsoDateTime | null;
+  created_at: IsoDateTime;
+  updated_at: IsoDateTime;
+}
+
+export interface KnowledgeBaseRequestDetail extends KnowledgeBaseRequest {
+  documents: PendingRequestDocument[];
+  events: KnowledgeBaseRequestEvent[];
+}
+
+export interface KnowledgeBaseRequestResponse {
+  request: KnowledgeBaseRequestDetail;
+}
+
+export interface KnowledgeBaseRequestListResponse {
+  items: KnowledgeBaseRequest[];
 }
 
 export type DeploymentMode = "local" | "cloud" | "hybrid";

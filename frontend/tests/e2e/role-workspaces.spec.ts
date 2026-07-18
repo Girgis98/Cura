@@ -104,6 +104,28 @@ const readyEmbeddingIndex = {
   retired_at: null
 };
 
+const publishedKnowledgeBase = {
+  id: "knowledge-base-e2e",
+  name: "Synthetic patient guide",
+  description: "General health information from an approved knowledge base.",
+  visibility: "public",
+  status: "published",
+  owner_id: null,
+  ingestion_settings: {
+    chunk_size_tokens: 400,
+    chunk_overlap_tokens: 60,
+    minimum_chunk_tokens: 40
+  },
+  retrieval_settings: {
+    dense_top_k: 20,
+    lexical_top_k: 20,
+    result_limit: 6
+  },
+  published_at: "2026-01-01T00:00:00Z",
+  created_at: "2026-01-01T00:00:00Z",
+  updated_at: "2026-01-01T00:00:00Z"
+};
+
 async function installApiMocks(page: Page, role: TestRole) {
   const user = users[role];
 
@@ -154,6 +176,30 @@ async function installApiMocks(page: Page, role: TestRole) {
       await route.fulfill({
         contentType: "application/json",
         body: JSON.stringify({ items: [], next_cursor: null })
+      });
+      return;
+    }
+
+    if (pathname.endsWith("/knowledge-bases") && request.method() === "GET") {
+      await route.fulfill({
+        contentType: "application/json",
+        body: JSON.stringify({ items: [publishedKnowledgeBase] })
+      });
+      return;
+    }
+
+    if (pathname.endsWith("/conversations") && request.method() === "GET") {
+      await route.fulfill({
+        contentType: "application/json",
+        body: JSON.stringify({ items: [] })
+      });
+      return;
+    }
+
+    if (pathname.endsWith("/knowledge-base-requests/mine")) {
+      await route.fulfill({
+        contentType: "application/json",
+        body: JSON.stringify({ items: [] })
       });
       return;
     }
@@ -265,8 +311,20 @@ test("patient can sign in and render the chat workspace", async ({ page }) => {
 
   await expect(page).toHaveURL(/\/chat$/);
   await expect(page.getByRole("heading", { name: "Cura health information assistant" })).toBeVisible();
-  await expect(page.getByText("Patient chat", { exact: true })).toBeVisible();
-  await expect(page.getByText("This assistant provides general health information", { exact: false })).toBeVisible();
+  await expect(page.getByRole("link", { name: "Chat", exact: true })).toBeVisible();
+  await expect(page.getByText("General health information from an approved knowledge base", { exact: false })).toBeVisible();
+});
+
+test("patient can browse an approved knowledge base before starting a new conversation", async ({ page }) => {
+  await installApiMocks(page, "patient");
+  await signIn(page, "patient");
+
+  await page.getByRole("link", { name: "Knowledge bases", exact: true }).click();
+
+  await expect(page).toHaveURL(/\/knowledge-bases$/);
+  await expect(page.getByRole("heading", { name: "Available knowledge bases" })).toBeVisible();
+  await expect(page.getByText("Synthetic patient guide", { exact: true })).toBeVisible();
+  await expect(page.getByRole("button", { name: "Start new conversation" })).toBeVisible();
 });
 
 test("agent can sign in and render the escalation console", async ({ page }) => {
@@ -276,8 +334,8 @@ test("agent can sign in and render the escalation console", async ({ page }) => 
   await expect(page).toHaveURL(/\/agent$/);
   await expect(page.getByRole("heading", { name: "Escalation console" })).toBeVisible();
   await expect(page.getByText("No conversations are awaiting claim.")).toBeVisible();
-  await expect(page.getByText("Agent console", { exact: true })).toBeVisible();
-  await expect(page.getByText("Patient chat", { exact: true })).toHaveCount(0);
+  await expect(page.getByRole("link", { name: "Agent", exact: true })).toBeVisible();
+  await expect(page.getByRole("link", { name: "Chat", exact: true })).toHaveCount(0);
 });
 
 test("admin can sign in and render administration", async ({ page }) => {
@@ -287,8 +345,8 @@ test("admin can sign in and render administration", async ({ page }) => {
   await expect(page).toHaveURL(/\/admin$/);
   await expect(page.getByRole("heading", { name: "Foundation administration is ready" })).toBeVisible();
   await expect(page.getByRole("link", { name: "Open knowledge base" })).toBeVisible();
-  await expect(page.getByText("Provider setup", { exact: true })).toBeVisible();
-  await expect(page.getByText("Patient chat", { exact: true })).toHaveCount(0);
+  await expect(page.getByRole("link", { name: "Providers", exact: true })).toBeVisible();
+  await expect(page.getByRole("link", { name: "Chat", exact: true })).toHaveCount(0);
 });
 
 test("admin can review provider persistence and an embedding-index lifecycle", async ({ page }) => {

@@ -14,10 +14,13 @@ body {
   margin: 0;
   min-width: 320px;
   background: #f0f7f8;
+  color: #102a43;
 }
 
 button,
-input {
+input,
+select,
+textarea {
   font: inherit;
 }
 

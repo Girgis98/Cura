@@ -10,6 +10,8 @@ from __future__ import annotations
 import asyncio
 import os
 import shutil
+from datetime import UTC, datetime, timedelta
+from pathlib import Path
 
 import pytest
 from app.db.base import Base
@@ -20,6 +22,18 @@ from app.handoff.service import (
     request_handoff,
     return_to_ai,
 )
+from app.ingestion.service import create_pending_review_document
+from app.ingestion.storage import DocumentStorage, ValidatedUpload
+from app.ingestion.types import DocumentFormat
+from app.knowledge_bases.service import (
+    approve_request,
+    begin_review,
+    create_request,
+    finalize_request_processing,
+    purge_expired_pending_review_documents,
+    reject_request,
+    submit_request,
+)
 from app.models.domain import (
     ChunkEmbedding,
     Conversation,
@@ -27,12 +41,16 @@ from app.models.domain import (
     DocumentChunk,
     EmbeddingIndex,
     HandoffEvent,
+    IngestionJob,
+    KnowledgeBase,
     Message,
 )
 from app.models.enums import (
     ConversationState,
     DocumentStatus,
     EmbeddingIndexStatus,
+    KnowledgeBaseStatus,
+    KnowledgeBaseVisibility,
     MessageVisibility,
     SenderType,
 )
@@ -40,7 +58,8 @@ from app.models.user import User, UserRole
 from app.rag.retrieval import dense_retrieve, hybrid_retrieve, lexical_retrieve
 from app.rag.types import RetrievalScope
 from app.rag.workflow import stream_conversation_response
-from sqlalchemy import create_engine, text
+from app.schemas.knowledge_bases import KnowledgeBaseRequestCreate
+from sqlalchemy import create_engine, select, text
 from sqlalchemy.orm import Session, sessionmaker
 from testcontainers.postgres import PostgresContainer
 
@@ -162,6 +181,7 @@ def _scoped_document(
     session: Session,
     *,
     owner: User,
+    knowledge_base_id: str,
     title: str,
     collection: str,
     language: str,
@@ -178,6 +198,7 @@ def _scoped_document(
         status=DocumentStatus.READY,
         mime_type="text/markdown",
         storage_path=f"/tmp/{title.casefold().replace(' ', '-')}.md",
+        knowledge_base_id=knowledge_base_id,
         collection=collection,
         language=language,
         access_policy=access_policy,
@@ -208,6 +229,136 @@ def _scoped_document(
     return chunk
 
 
+def _published_space(session: Session, *, owner: User, name: str = "Test space") -> KnowledgeBase:
+    space = KnowledgeBase(
+        name=name,
+        visibility=KnowledgeBaseVisibility.PRIVATE,
+        status=KnowledgeBaseStatus.PUBLISHED,
+        owner_id=owner.id,
+        created_by=owner.id,
+    )
+    session.add(space)
+    session.flush()
+    return space
+
+
+def test_private_request_is_not_indexed_until_approved_and_ready(
+    handoff_session_factory: sessionmaker[Session], tmp_path: Path
+) -> None:
+    """Exercise the review boundary with PostgreSQL-backed durable records."""
+
+    with handoff_session_factory() as session:
+        patient = _user(session, email="requester@example.test", role=UserRole.PATIENT)
+        moderator = _user(session, email="reviewer@example.test", role=UserRole.MODERATOR)
+        request = create_request(
+            session,
+            payload=KnowledgeBaseRequestCreate(
+                name="Personal education", description="Synthetic education materials"
+            ),
+            requester=patient,
+        )
+        attachment = create_pending_review_document(
+            session,
+            upload=ValidatedUpload(
+                filename="guide.txt",
+                media_type="text/plain",
+                document_format=DocumentFormat.TEXT,
+                checksum="a" * 64,
+                content=b"This is a synthetic education guide about safe medicine storage.",
+            ),
+            title="Guide",
+            created_by=patient,
+            knowledge_base_request_id=request.id,
+            storage=DocumentStorage(tmp_path),
+        )
+
+        assert attachment.knowledge_base_id is None
+        assert attachment.status is DocumentStatus.PENDING_REVIEW
+        assert (
+            session.scalar(select(IngestionJob).where(IngestionJob.document_id == attachment.id))
+            is None
+        )
+
+        submit_request(session, request=request, requester=patient)
+        begin_review(
+            session,
+            request=request,
+            reviewer=moderator,
+            storage=DocumentStorage(tmp_path),
+        )
+        assert request.validation_json["valid"] is True
+
+        approve_request(
+            session,
+            request=request,
+            reviewer=moderator,
+            allow_review_agent_approval=False,
+        )
+        created_space = session.get(KnowledgeBase, request.knowledge_base_id)
+        assert created_space is not None
+        assert created_space.status is KnowledgeBaseStatus.PROCESSING
+        assert attachment.knowledge_base_id == created_space.id
+        assert attachment.status is DocumentStatus.QUEUED
+        assert session.scalar(select(IngestionJob).where(IngestionJob.document_id == attachment.id))
+
+        # Retrying approval uses the persisted processing result rather than
+        # creating another space or a second ingestion job.
+        assert (
+            approve_request(
+                session,
+                request=request,
+                reviewer=moderator,
+                allow_review_agent_approval=False,
+            )
+            is request
+        )
+
+        attachment.status = DocumentStatus.READY
+        finalize_request_processing(session, request_id=request.id)
+        assert request.state.value == "ready"
+        assert created_space.status is KnowledgeBaseStatus.PUBLISHED
+
+
+def test_rejected_pending_attachment_is_purged_only_after_retention(
+    handoff_session_factory: sessionmaker[Session], tmp_path: Path
+) -> None:
+    with handoff_session_factory() as session:
+        patient = _user(session, email="retention-requester@example.test", role=UserRole.PATIENT)
+        moderator = _user(session, email="retention-reviewer@example.test", role=UserRole.MODERATOR)
+        storage = DocumentStorage(tmp_path)
+        request = create_request(
+            session,
+            payload=KnowledgeBaseRequestCreate(name="Retention verification"),
+            requester=patient,
+        )
+        attachment = create_pending_review_document(
+            session,
+            upload=ValidatedUpload(
+                filename="retention.txt",
+                media_type="text/plain",
+                document_format=DocumentFormat.TEXT,
+                checksum="b" * 64,
+                content=b"Synthetic attachment retained only for review testing.",
+            ),
+            title="Retention attachment",
+            created_by=patient,
+            knowledge_base_request_id=request.id,
+            storage=storage,
+        )
+        stored_path = tmp_path / attachment.storage_path
+        submit_request(session, request=request, requester=patient)
+        begin_review(session, request=request, reviewer=moderator, storage=storage)
+        reject_request(session, request=request, reviewer=moderator, reason="Synthetic rejection")
+        request.updated_at = datetime.now(UTC) - timedelta(days=31)
+        session.flush()
+
+        assert (
+            purge_expired_pending_review_documents(session, storage=storage, retention_days=30) == 1
+        )
+        assert attachment.status is DocumentStatus.DELETED
+        assert not stored_path.exists()
+
+
 def test_retrieval_scope_filters_dense_lexical_and_hybrid_candidates(
     handoff_session_factory: sessionmaker[Session],
 ) -> None:
@@ -223,10 +374,12 @@ def test_retrieval_scope_filters_dense_lexical_and_hybrid_candidates(
         )
         session.add(index)
         session.flush()
+        space = _published_space(session, owner=admin)
 
         allowed = _scoped_document(
             session,
             owner=admin,
+            knowledge_base_id=space.id,
             title="Patient English Version One",
             collection="patient-faq",
             language="en",
@@ -238,6 +391,7 @@ def test_retrieval_scope_filters_dense_lexical_and_hybrid_candidates(
         _scoped_document(
             session,
             owner=admin,
+            knowledge_base_id=space.id,
             title="Staff Collection",
             collection="staff-clinical",
             language="en",
@@ -249,6 +403,7 @@ def test_retrieval_scope_filters_dense_lexical_and_hybrid_candidates(
         _scoped_document(
             session,
             owner=admin,
+            knowledge_base_id=space.id,
             title="Arabic Document",
             collection="patient-faq",
             language="ar",
@@ -260,6 +415,7 @@ def test_retrieval_scope_filters_dense_lexical_and_hybrid_candidates(
         _scoped_document(
             session,
             owner=admin,
+            knowledge_base_id=space.id,
             title="Clinical Policy",
             collection="patient-faq",
             language="en",
@@ -271,6 +427,7 @@ def test_retrieval_scope_filters_dense_lexical_and_hybrid_candidates(
         _scoped_document(
             session,
             owner=admin,
+            knowledge_base_id=space.id,
             title="Patient English Version Two",
             collection="patient-faq",
             language="en",
@@ -282,6 +439,7 @@ def test_retrieval_scope_filters_dense_lexical_and_hybrid_candidates(
         session.commit()
 
         scope = RetrievalScope(
+            knowledge_base_ids=frozenset({space.id}),
             collections=frozenset({"patient-faq"}),
             languages=frozenset({"en"}),
             access_policies=frozenset({"patient"}),
@@ -312,7 +470,10 @@ def test_retrieval_scope_filters_dense_lexical_and_hybrid_candidates(
             lexical_retrieve(
                 session,
                 "metoprolol",
-                scope=RetrievalScope(collections=frozenset({"patient-faq' OR 1=1 --"})),
+                scope=RetrievalScope(
+                    knowledge_base_ids=frozenset({space.id}),
+                    collections=frozenset({"patient-faq' OR 1=1 --"}),
+                ),
             )
             == []
         )
@@ -325,7 +486,8 @@ def test_handoff_claim_is_atomic_and_ai_ownership_returns_explicitly(
         patient = _user(session, email="patient@example.test", role=UserRole.PATIENT)
         primary_agent = _user(session, email="primary@example.test", role=UserRole.AGENT)
         competing_agent = _user(session, email="competing@example.test", role=UserRole.AGENT)
-        conversation = Conversation(user_id=patient.id)
+        space = _published_space(session, owner=patient, name="Patient conversation space")
+        conversation = Conversation(user_id=patient.id, knowledge_base_id=space.id)
         session.add(conversation)
         session.flush()
         session.add(

@@ -9,7 +9,9 @@ NonEmptyContent = Annotated[str, Field(min_length=1, max_length=12_000)]
 
 
 class ConversationCreateRequest(BaseModel):
-    """An intentionally empty body keeps conversation creation extensible."""
+    """A new conversation is always bound to one server-authorized space."""
+
+    knowledge_base_id: Annotated[str, Field(min_length=1, max_length=36)]
 
 
 class ConversationAgentPublic(BaseModel):
@@ -19,6 +21,7 @@ class ConversationAgentPublic(BaseModel):
 
 class ConversationPublic(BaseModel):
     id: str
+    knowledge_base_id: str
     state: str
     assigned_agent: ConversationAgentPublic | None = None
     handoff_reason: str | None = None
@@ -71,6 +74,10 @@ class MessagePublic(BaseModel):
 
 class ConversationCreateResponse(BaseModel):
     conversation: ConversationPublic
+
+
+class ConversationListResponse(BaseModel):
+    items: list[ConversationPublic]
 
 
 class ConversationDetailResponse(BaseModel):
