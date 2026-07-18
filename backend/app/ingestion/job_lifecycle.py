@@ -15,7 +15,6 @@ from sqlalchemy.orm import Session
 
 from app.audit.service import record_audit_event
 from app.ingestion.parsers import DocumentParseError
-from app.knowledge_bases.service import finalize_request_processing
 from app.models.domain import Document, DocumentChunk, IngestionJob
 from app.models.enums import DocumentStatus, EmbeddingIndexStatus, IngestionJobStatus
 from app.providers.embedding_indexes import mark_embedding_index_failed, target_embedding_index
@@ -112,7 +111,4 @@ def fail_job(
         resource_id=document.id,
         metadata={"error_type": type(error).__name__, "error_code": safe_code},
     )
-    session.flush()
-    if document.knowledge_base_request_id:
-        finalize_request_processing(session, request_id=document.knowledge_base_request_id)
     session.flush()

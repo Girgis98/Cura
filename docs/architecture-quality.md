@@ -7,8 +7,12 @@ configured Sentrux MCP server. The scanner in Sentrux v0.5.7 uses
 `git ls-files -z` for a Git repository, then reads the current working-tree
 contents of those tracked paths. It does not use untracked generated output as
 application source. `make architecture-check` runs the checked-in Sentrux
-constraints locally; it is kept separate from `make test-all` because the
-application test image intentionally does not bundle the architecture tool.
+constraints against a disposable Git snapshot containing tracked files plus
+non-ignored working-tree files. This is necessary because the direct v0.5.7
+Git scan otherwise cannot see newly created, unstaged maintained modules. The
+wrapper does not alter the caller's index or staging area. It is kept separate
+from `make test-all` because the application test image intentionally does not
+bundle the architecture tool.
 
 The repository `.gitignore` excludes generated or local-only paths, including
 Python environments/caches, `frontend/node_modules/`, `.next/`, every

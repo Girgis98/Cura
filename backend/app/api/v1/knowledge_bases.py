@@ -83,7 +83,7 @@ DbSession = Annotated[Session, Depends(get_db)]
 
 
 def _space_public(space: KnowledgeBase) -> KnowledgeBasePublic:
-    from app.knowledge_bases.service import ingestion_settings, retrieval_settings
+    from app.knowledge_bases.settings import ingestion_settings, retrieval_settings
 
     return KnowledgeBasePublic(
         id=space.id,

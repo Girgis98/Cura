@@ -12,6 +12,8 @@ from app.ingestion.normalization import normalize_document
 from app.ingestion.parsers import DocumentParseError, parse_document
 from app.ingestion.scanner import scan_document
 from app.ingestion.storage import DocumentStorage
+from app.knowledge_bases.settings import ingestion_settings as ingestion_settings
+from app.knowledge_bases.settings import retrieval_settings as retrieval_settings
 from app.models.domain import (
     Document,
     IngestionJob,
@@ -34,8 +36,6 @@ from app.schemas.knowledge_bases import (
     KnowledgeBasePatch,
     KnowledgeBaseRequestCreate,
     KnowledgeBaseRequestPatch,
-    SpaceIngestionSettings,
-    SpaceRetrievalSettings,
 )
 
 _STAFF_ROLES = frozenset({UserRole.ADMIN, UserRole.MODERATOR})
@@ -777,14 +777,6 @@ def purge_expired_pending_review_documents(
         )
     session.flush()
     return len(documents)
-
-
-def ingestion_settings(space: KnowledgeBase | None) -> SpaceIngestionSettings:
-    return SpaceIngestionSettings.model_validate(space.ingestion_settings_json if space else {})
-
-
-def retrieval_settings(space: KnowledgeBase) -> SpaceRetrievalSettings:
-    return SpaceRetrievalSettings.model_validate(space.retrieval_settings_json)
 
 
 def _request_documents(session: Session, *, request: KnowledgeBaseRequest) -> list[Document]:

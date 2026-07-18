@@ -138,8 +138,10 @@ def test_public_process_wrapper_keeps_the_claim_patch_seam(
 def test_process_one_job_parses_and_completes_a_document(
     worker_session: Session,
     tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     document, job = _document_with_job(worker_session)
+    document.knowledge_base_request_id = "request-success"
     storage = DocumentStorage(tmp_path)
     document.storage_path = storage.write(
         document_id=document.id,
@@ -148,6 +150,16 @@ def test_process_one_job_parses_and_completes_a_document(
         content=b"# Patient guidance\n\nThis source contains general health information.",
     )
     worker_session.flush()
+
+    finalized_request_ids: list[str] = []
+
+    def capture_finalization(session: Session, *, request_id: str) -> None:
+        assert session is worker_session
+        assert job.status is IngestionJobStatus.SUCCEEDED
+        assert document.status is DocumentStatus.READY
+        finalized_request_ids.append(request_id)
+
+    monkeypatch.setattr(job_processing, "finalize_request_processing", capture_finalization)
 
     assert process_one_job(worker_session, settings=_settings(tmp_path)) is True
 
@@ -165,6 +177,7 @@ def test_process_one_job_parses_and_completes_a_document(
     assert document.chunk_count == 1
     assert len(chunks) == 1
     assert audit_event is not None
+    assert finalized_request_ids == ["request-success"]
 
 
 def test_process_one_job_skips_a_deleted_document(worker_session: Session, tmp_path: Path) -> None:
@@ -183,12 +196,22 @@ def test_process_one_job_records_safe_parse_failure(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     document, job = _document_with_job(worker_session)
+    document.knowledge_base_request_id = "request-failure"
 
     def raise_parse_error(*args: object, **kwargs: object) -> None:
         del args, kwargs
         raise DocumentParseError("source is malformed")
 
+    finalized_request_ids: list[str] = []
+
+    def capture_finalization(session: Session, *, request_id: str) -> None:
+        assert session is worker_session
+        assert job.status is IngestionJobStatus.FAILED
+        assert document.status is DocumentStatus.FAILED
+        finalized_request_ids.append(request_id)
+
     monkeypatch.setattr(job_processing, "process_document", raise_parse_error)
+    monkeypatch.setattr(job_processing, "finalize_request_processing", capture_finalization)
 
     assert process_one_job(worker_session, settings=_settings(tmp_path)) is True
 
@@ -207,3 +230,4 @@ def test_process_one_job_records_safe_parse_failure(
         "error_type": "DocumentParseError",
         "error_code": "PARSE_FAILED",
     }
+    assert finalized_request_ids == ["request-failure"]

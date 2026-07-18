@@ -72,8 +72,7 @@ docs-check:
 	python3 scripts/check_docs.py
 
 architecture-check:
-	@command -v sentrux >/dev/null || { echo "Sentrux is required; install the pinned project analysis tool before running this target."; exit 1; }
-	sentrux check .
+	bash scripts/sentrux_source_snapshot.sh
 
 compose-check:
 	@test -f .env || { echo "Missing .env; copy .env.example and configure deployment settings."; exit 1; }

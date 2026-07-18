@@ -17,6 +17,7 @@ from app.core.config import Settings
 from app.ingestion.document_processing import process_document
 from app.ingestion.job_lifecycle import claim_next_job, complete_skipped_job, fail_job
 from app.ingestion.parsers import DocumentParseError
+from app.knowledge_bases.service import finalize_request_processing
 from app.models.domain import Document, IngestionJob
 from app.models.enums import DocumentStatus
 from app.observability.metrics import record_ingestion
@@ -53,6 +54,7 @@ def process_one_job(
     started_at = time.perf_counter()
     try:
         process_document(session, job=job, document=document, settings=settings)
+        _finalize_request_if_needed(session, document=document)
         record_ingestion(
             document_format=document.mime_type,
             outcome="success",
@@ -61,6 +63,7 @@ def process_one_job(
         return True
     except _EXPECTED_PROCESSING_ERRORS as error:
         fail_job(session, job=job, document=document, error=error)
+        _finalize_request_if_needed(session, document=document)
         record_ingestion(
             document_format=document.mime_type,
             outcome="failure",
@@ -71,6 +74,7 @@ def process_one_job(
     except Exception as error:  # pragma: no cover - defensive worker boundary
         logger.exception("ingestion.unexpected_failure", error_type=type(error).__name__)
         fail_job(session, job=job, document=document, error=error)
+        _finalize_request_if_needed(session, document=document)
         record_ingestion(
             document_format=document.mime_type,
             outcome="failure",
@@ -78,3 +82,9 @@ def process_one_job(
             error_code=type(error).__name__,
         )
         return True
+
+
+def _finalize_request_if_needed(session: Session, *, document: Document) -> None:
+    if document.knowledge_base_request_id:
+        finalize_request_processing(session, request_id=document.knowledge_base_request_id)
+    session.flush()
