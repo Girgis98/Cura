@@ -1,6 +1,6 @@
 from __future__ import annotations
 
-from app.core.security import create_access_token
+from app.core.security import create_access_token, verify_password
 from app.models.domain import AuditEvent
 from app.models.user import User, UserRole
 from fastapi.testclient import TestClient
@@ -57,6 +57,108 @@ def test_admin_can_list_change_and_audit_another_users_access(
     audit = client.get("/api/v1/audit-events?resource_id=" + target.id, headers=_headers(admin.id))
     assert audit.status_code == 200
     assert audit.json()["items"][0]["action"] == "user.access_updated"
+
+
+def test_admin_can_create_edit_and_remove_a_user_without_changing_email(
+    client: TestClient,
+    session_factory: sessionmaker[Session],
+) -> None:
+    with session_factory() as session:
+        admin = create_user(session, email="admin@example.com", role=UserRole.ADMIN)
+
+    created = client.post(
+        "/api/v1/users",
+        headers=_headers(admin.id),
+        json={
+            "email": "new-agent@example.com",
+            "display_name": "New Agent",
+            "password": "initial-password-123",
+            "role": "agent",
+            "confirmation": "CONFIRM",
+        },
+    )
+    assert created.status_code == 201
+    created_user = created.json()["user"]
+    assert created_user["email"] == "new-agent@example.com"
+    assert created_user["role"] == "agent"
+
+    edited = client.patch(
+        f"/api/v1/users/{created_user['id']}",
+        headers=_headers(admin.id),
+        json={
+            "display_name": "Renamed Agent",
+            "password": "replacement-password-456",
+            "confirmation": "CONFIRM",
+        },
+    )
+    assert edited.status_code == 200
+    assert edited.json()["user"]["display_name"] == "Renamed Agent"
+    assert edited.json()["user"]["email"] == "new-agent@example.com"
+
+    with session_factory() as session:
+        updated = session.get(User, created_user["id"])
+        assert updated is not None
+        assert updated.email == "new-agent@example.com"
+        assert verify_password("replacement-password-456", updated.password_hash)
+
+    # Email is immutable, and is rejected rather than silently ignored.
+    assert (
+        client.patch(
+            f"/api/v1/users/{created_user['id']}",
+            headers=_headers(admin.id),
+            json={"email": "different@example.com", "confirmation": "CONFIRM"},
+        ).status_code
+        == 422
+    )
+
+    removed = client.request(
+        "DELETE",
+        f"/api/v1/users/{created_user['id']}",
+        headers=_headers(admin.id),
+        json={"confirmation": "CONFIRM"},
+    )
+    assert removed.status_code == 200
+    assert removed.json()["user"]["status"] == "disabled"
+    assert (
+        client.post(
+            "/api/v1/auth/login",
+            json={"email": "new-agent@example.com", "password": "replacement-password-456"},
+        ).status_code
+        == 401
+    )
+
+    with session_factory() as session:
+        actions = {
+            event.action
+            for event in session.scalars(
+                select(AuditEvent).where(AuditEvent.resource_id == created_user["id"])
+            )
+        }
+        assert {"user.created", "user.access_updated", "user.removed"} <= actions
+
+
+def test_admin_can_edit_own_profile_but_not_own_access(
+    client: TestClient,
+    session_factory: sessionmaker[Session],
+) -> None:
+    with session_factory() as session:
+        admin = create_user(session, email="admin@example.com", role=UserRole.ADMIN)
+
+    profile = client.patch(
+        f"/api/v1/users/{admin.id}",
+        headers=_headers(admin.id),
+        json={"display_name": "Updated Admin", "confirmation": "CONFIRM"},
+    )
+    assert profile.status_code == 200
+    assert profile.json()["user"]["display_name"] == "Updated Admin"
+    assert (
+        client.patch(
+            f"/api/v1/users/{admin.id}",
+            headers=_headers(admin.id),
+            json={"role": "patient", "confirmation": "CONFIRM"},
+        ).status_code
+        == 409
+    )
 
 
 def test_user_access_changes_are_confirmed_protected_and_immediate(

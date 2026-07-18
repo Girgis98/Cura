@@ -325,6 +325,74 @@ async function installApiMocks(page: Page, role: TestRole, options: ApiMockOptio
       return;
     }
 
+    if (pathname.endsWith("/retrieval/test") && request.method() === "POST") {
+      await route.fulfill({
+        contentType: "application/json",
+        body: JSON.stringify({
+          index_version: 2,
+          dense: {
+            enabled: true,
+            candidate_count: 2,
+            returned_count: 2,
+            top_k: 20,
+            index_version: 2,
+            provider: "vllm",
+            model: "Alibaba-NLP/gte-Qwen2-1.5B-instruct",
+            skipped_reason: null
+          },
+          lexical: {
+            enabled: true,
+            candidate_count: 1,
+            returned_count: 1,
+            top_k: 20,
+            index_version: null,
+            provider: null,
+            model: null,
+            skipped_reason: null
+          },
+          fusion: {
+            enabled: true,
+            candidate_count: 3,
+            returned_count: 2,
+            top_k: 5,
+            index_version: null,
+            provider: null,
+            model: null,
+            skipped_reason: null
+          },
+          reranking: {
+            enabled: false,
+            candidate_count: 2,
+            returned_count: 2,
+            top_k: 2,
+            index_version: null,
+            provider: null,
+            model: null,
+            skipped_reason: "not_configured"
+          },
+          items: [
+            {
+              chunk_id: "retrieval-chunk-e2e",
+              rank: 1,
+              document_title: "Assigned patient guide",
+              document_version: 1,
+              page_number: 1,
+              section_title: "Overview",
+              excerpt: "Synthetic retrieval evidence.",
+              dense_rank: 1,
+              lexical_rank: 1,
+              reranker_rank: null,
+              dense_score: 0.91,
+              lexical_score: 0.8,
+              fusion_score: 0.032,
+              reranker_score: null
+            }
+          ]
+        })
+      });
+      return;
+    }
+
     const assignmentMatch = pathname.match(/\/documents\/([^/]+)\/(assign|unassign)$/);
     if (assignmentMatch && request.method() === "POST") {
       const documentId = assignmentMatch[1];
@@ -388,13 +456,45 @@ async function installApiMocks(page: Page, role: TestRole, options: ApiMockOptio
       return;
     }
 
+    if (pathname.endsWith("/users") && request.method() === "POST") {
+      const payload = request.postDataJSON() as { email: string; display_name: string; role: TestRole; status: string };
+      await route.fulfill({
+        status: 201,
+        contentType: "application/json",
+        body: JSON.stringify({
+          user: {
+            id: "created-user-e2e",
+            email: payload.email,
+            display_name: payload.display_name,
+            role: payload.role,
+            status: payload.status,
+            created_at: "2026-01-01T00:00:00Z"
+          }
+        })
+      });
+      return;
+    }
+
     if (/\/users\/[^/]+$/.test(pathname) && request.method() === "PATCH") {
-      const payload = request.postDataJSON() as { role?: string; status?: string };
+      const payload = request.postDataJSON() as { display_name?: string; role?: string; status?: string };
       await route.fulfill({
         contentType: "application/json",
         body: JSON.stringify({
-          user: { ...managedPatient, role: payload.role ?? managedPatient.role, status: payload.status ?? managedPatient.status }
+          user: {
+            ...managedPatient,
+            display_name: payload.display_name ?? managedPatient.display_name,
+            role: payload.role ?? managedPatient.role,
+            status: payload.status ?? managedPatient.status
+          }
         })
+      });
+      return;
+    }
+
+    if (/\/users\/[^/]+$/.test(pathname) && request.method() === "DELETE") {
+      await route.fulfill({
+        contentType: "application/json",
+        body: JSON.stringify({ user: { ...managedPatient, display_name: "Renamed Patient", status: "disabled" } })
       });
       return;
     }
@@ -758,6 +858,22 @@ test("admin can inspect and change space document assignments", async ({ page })
   await expect(page.getByText("1 unassigned", { exact: true })).toBeVisible();
 });
 
+test("admin can inspect dense, exact, fusion, and reranking retrieval diagnostics", async ({ page }) => {
+  await installApiMocks(page, "admin", { documents: [assignedDocument] });
+  await signIn(page, "admin");
+  await page.getByRole("link", { name: "Open knowledge base" }).click();
+
+  await page.getByPlaceholder("Ask a known question about the documents…").fill("iron");
+  await page.getByRole("button", { name: "Test retrieval" }).click();
+
+  await expect(page.getByRole("heading", { name: "Dense + exact search pipeline" })).toBeVisible();
+  await expect(page.getByText("Semantic (dense)", { exact: true })).toBeVisible();
+  await expect(page.getByText("Exact / lexical", { exact: true })).toBeVisible();
+  await expect(page.getByText("RRF fusion", { exact: true })).toBeVisible();
+  await expect(page.getByText("Cross-encoder reranking", { exact: true })).toBeVisible();
+  await expect(page.getByText("Synthetic retrieval evidence.", { exact: true })).toBeVisible();
+});
+
 test("admin can change a user's fixed role with confirmation and inspect audit history", async ({ page }) => {
   await installApiMocks(page, "admin");
   await signIn(page, "admin");
@@ -775,6 +891,30 @@ test("admin can change a user's fixed role with confirmation and inspect audit h
   await expect(page).toHaveURL(/\/admin\/audit$/);
   await expect(page.getByRole("heading", { name: "Audit history" })).toBeVisible();
   await expect(page.getByText("knowledge_base_request.processing_retry_requested", { exact: true })).toBeVisible();
+});
+
+test("admin can add a user, edit profile details, and remove access", async ({ page }) => {
+  await installApiMocks(page, "admin");
+  await signIn(page, "admin");
+  await page.getByRole("link", { name: "Users & roles", exact: true }).click();
+
+  await page.getByLabel("Email", { exact: true }).fill("new-agent@example.com");
+  await page.getByLabel("Name", { exact: true }).first().fill("New Agent");
+  await page.getByLabel("Temporary password").fill("new-password-123");
+  await page.getByLabel("User type").selectOption("agent");
+  await page.getByText("I understand the account will be created with this fixed email and selected access.", { exact: true }).click();
+  await page.getByRole("button", { name: "Add user", exact: true }).click();
+  await expect(page.getByText("New Agent was added", { exact: false })).toBeVisible();
+
+  const patientCard = page.getByTestId(`user-card-${managedPatient.id}`);
+  await patientCard.getByLabel("Name", { exact: true }).fill("Renamed Patient");
+  await patientCard.locator('input[type="checkbox"]').check();
+  await patientCard.getByRole("button", { name: "Save access" }).click();
+  await expect(page.getByText("Renamed Patient's access was updated", { exact: false })).toBeVisible();
+
+  await patientCard.locator('input[type="checkbox"]').check();
+  await patientCard.getByRole("button", { name: "Remove access" }).click();
+  await expect(page.getByText("Renamed Patient's access was removed", { exact: false })).toBeVisible();
 });
 
 test("admin can review provider persistence and an embedding-index lifecycle", async ({ page }) => {

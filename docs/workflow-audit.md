@@ -47,8 +47,8 @@ browser tab, then revalidated with `GET /auth/me`.
 | A9 | Knowledge → Members | membership list/grant/revoke routes | Implemented; restricted-space grant/revoke integration coverage |
 | A10 | Review queue → request detail | review start/validate/decision routes | Implemented; role/state contract coverage |
 | A11 | Review queue → failed request retry panel | `POST /knowledge-base-requests/{id}/retry-processing` | Implemented; integration verifies failed approved files alone are requeued |
-| A12 | Users & roles | confirmation-gated `PATCH /users/{id}` | Implemented; unit test covers role/status change and self-change denial |
-| A13 | Users & roles → Disable | same update route plus database status check on request | Implemented; existing target token becomes unauthorized on next protected call |
+| A12 | Users & roles | `POST /users`, confirmation-gated `PATCH /users/{id}`, `DELETE /users/{id}` | Implemented; create/edit/remove, immutable email, password hashing, audit, self-access and last-admin protections are covered |
+| A13 | Users & roles → Remove access | `DELETE /users/{id}` plus database status check on request | Implemented; removed accounts are disabled rather than physically deleted so conversation, document, and audit history remains intact |
 | A14 | Audit logs | `GET /audit-events` | Implemented; safe filter/empty/error UI and redacted response schema |
 | A15 | Any protected direct route | all route/service RBAC checks | Implemented; RBAC, API contract, and browser role-workspace tests |
 | A16 | AI setup → public model catalogs | `POST /provider-connections/local-discovery` with `source=catalog` | Implemented; framework-scoped Hugging Face/Ollama catalog search returns un-loaded candidates and browser flow pre-fills a durable connection |
@@ -267,9 +267,10 @@ These are intentional non-claims, not hidden TODOs:
 - Explicit memberships provide space access, but there is no group directory,
   custom role builder, or tenant/scoped-moderator administration. The existing
   `access_rules` metadata is not a general policy-language engine.
-- User administration manages existing users' fixed role/status only. It does
-  not yet provide production user provisioning/deletion, OIDC/MFA, or a full
-  identity lifecycle.
+- User administration provisions accounts with fixed roles, edits names and
+  passwords, changes role/status with safeguards, and removes access through
+  auditable soft removal. It does not yet provide OIDC/MFA, email workflows,
+  bulk provisioning, or a full enterprise identity lifecycle.
 - Review Agent is a human role assisted by deterministic preflight results;
   no autonomous review LLM, malware scanner, universal OCR pipeline, or
   high-scale reviewer claim lease is represented as complete.

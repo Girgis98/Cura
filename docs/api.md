@@ -15,7 +15,7 @@ All API routes below are rooted at `/api/v1` and require a bearer token unless n
 | Patient KB requests | patient | `GET /knowledge-bases`, `GET /knowledge-base-requests/mine`, request detail/create/patch, attach or delete pending files, and submit |
 | Request review | admin/moderator/review agent | review queue/detail, bounded parsed pending-file preview, validate/start-review, request-changes/reject; `GET /knowledge-base-requests/review-capabilities` exposes approval/retry policy, `POST /knowledge-base-requests/{id}/retry-processing` is staff-only, while the server still enforces every policy |
 | Provider setup | administrator | catalog, connection test/discovery/CRUD, model profiles, embedding-index rebuild/activation, runtime configuration validation/activation/history/rollback |
-| User administration | administrator | `GET /users`, confirmation-gated `PATCH /users/{id}` for another user's fixed role/status; disabling takes effect on the target's next request |
+| User administration | administrator | `GET/POST /users`, confirmation-gated `PATCH /users/{id}` for name/password/role/status edits, and `DELETE /users/{id}` to remove access; email is immutable, and removal retains the account for audit/history |
 | Audit history | administrator | `GET /audit-events` with safe resource-type/resource-ID filters; persisted metadata is redacted before return |
 | Operations | anonymous | `GET /health/live`, `GET /health/ready`, `GET /metrics` |
 
