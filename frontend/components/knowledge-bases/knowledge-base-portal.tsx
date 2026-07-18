@@ -216,16 +216,16 @@ export function KnowledgeBasePortal({ mode }: { mode: PortalMode }) {
   return (
     <div className="space-y-6">
       <section>
-        <p className="text-sm font-semibold text-teal">Knowledge bases</p>
-        <h1 className="mt-1 text-2xl font-bold text-ink">{title}</h1>
-        <p className="mt-2 max-w-3xl text-sm leading-6 text-slate-700">
+        <p className="cura-eyebrow">Knowledge bases</p>
+        <h1 className="cura-title mt-2">{title}</h1>
+        <p className="cura-lede mt-3">
           Spaces are selected before a new conversation begins. Your request attachments remain
           private and are never indexed until an authorized reviewer approves them.
         </p>
         <div
           role="tablist"
           aria-label="Knowledge base sections"
-          className="mt-4 flex flex-wrap gap-1 rounded-lg border border-slate-200 bg-white p-1"
+          className="cura-panel mt-5 flex flex-wrap gap-1 p-1.5"
         >
           {portalTabs.map((tab) => {
             const selected = tab.mode === mode;
@@ -236,8 +236,10 @@ export function KnowledgeBasePortal({ mode }: { mode: PortalMode }) {
                 role="tab"
                 aria-selected={selected}
                 className={cn(
-                  "rounded-md px-3 py-1.5 text-sm font-medium",
-                  selected ? "bg-teal text-white" : "text-slate-700 hover:bg-mist"
+                  "rounded-xl px-3.5 py-2 text-sm font-medium transition",
+                  selected
+                    ? "bg-teal text-white shadow-soft"
+                    : "text-ink-muted hover:bg-teal-soft/70 hover:text-ink"
                 )}
               >
                 {tab.label}
@@ -247,12 +249,12 @@ export function KnowledgeBasePortal({ mode }: { mode: PortalMode }) {
         </div>
       </section>
 
-      {error ? <p role="alert" className="rounded-lg bg-red-50 p-4 text-sm text-red-800">{error}</p> : null}
+      {error ? <p role="alert" className="cura-alert-danger p-4 text-sm">{error}</p> : null}
 
       {mode === "requests" ? (
         <Card>
           <CardHeader>
-            <p className="text-sm font-semibold text-teal">Private request</p>
+            <p className="cura-eyebrow">Private request</p>
             <h2 className="text-lg font-bold">Request a new knowledge base</h2>
           </CardHeader>
           <CardContent>
@@ -264,7 +266,7 @@ export function KnowledgeBasePortal({ mode }: { mode: PortalMode }) {
               <label className="space-y-1.5 text-sm font-medium text-ink">
                 Visibility
                 <select
-                  className="h-10 w-full rounded-md border border-slate-300 bg-white px-3 text-sm"
+                  className="cura-field"
                   value={visibility}
                   onChange={(event) => setVisibility(event.target.value as KnowledgeBaseVisibility)}
                 >
@@ -284,7 +286,7 @@ export function KnowledgeBasePortal({ mode }: { mode: PortalMode }) {
                   onChange={chooseFiles}
                   accept=".pdf,.docx,.md,.markdown,.html,.htm,.txt"
                 />
-                {files.length > 0 ? <span className="block text-xs font-normal text-slate-600">{files.length} file{files.length === 1 ? "" : "s"} selected</span> : null}
+                {files.length > 0 ? <span className="block text-xs font-normal text-ink-muted">{files.length} file{files.length === 1 ? "" : "s"} selected</span> : null}
               </label>
               <div className="md:col-span-2">
                 <Button type="submit" disabled={working !== null || !name.trim()}>
@@ -305,13 +307,13 @@ export function KnowledgeBasePortal({ mode }: { mode: PortalMode }) {
                 <div className="flex items-start justify-between gap-3">
                   <div>
                     <h2 className="text-lg font-bold">{space.name}</h2>
-                    <p className="mt-1 text-sm text-slate-600">{space.description || "No description provided."}</p>
+                    <p className="mt-1 text-sm text-ink-muted">{space.description || "No description provided."}</p>
                   </div>
                   <StatusBadge tone={spaceTone(space.status)}>{space.status}</StatusBadge>
                 </div>
               </CardHeader>
               <CardContent>
-                <p className="text-xs text-slate-500">{space.visibility} · {space.ingestion_settings.chunk_size_tokens}-token chunks</p>
+                <p className="text-xs text-ink-soft">{space.visibility} · {space.ingestion_settings.chunk_size_tokens}-token chunks</p>
                 <Button className="mt-4" onClick={() => startConversation(space)} disabled={space.status !== "published"}>
                   <MessageSquarePlus className="mr-2 h-4 w-4" aria-hidden="true" />
                   Start new conversation
@@ -319,13 +321,13 @@ export function KnowledgeBasePortal({ mode }: { mode: PortalMode }) {
               </CardContent>
             </Card>
           ))}
-          {displayedSpaces.length === 0 ? <p className="text-sm text-slate-600">No approved spaces are available yet.</p> : null}
+          {displayedSpaces.length === 0 ? <p className="text-sm text-ink-muted">No approved spaces are available yet.</p> : null}
         </div>
       ) : (
         <Card>
           <CardHeader className="flex-row items-center justify-between">
             <div>
-              <p className="text-sm font-semibold text-teal">My requests</p>
+              <p className="cura-eyebrow">My requests</p>
               <h2 className="text-lg font-bold">Approval and processing status</h2>
             </div>
             <Button variant="ghost" size="small" onClick={() => void load()} disabled={working !== null}>
@@ -334,7 +336,7 @@ export function KnowledgeBasePortal({ mode }: { mode: PortalMode }) {
           </CardHeader>
           <CardContent className="space-y-3">
             {requests.map((request) => (
-              <section key={request.id} className="rounded-lg border border-slate-200 p-4">
+              <section key={request.id} className="rounded-lg border border-line/20 p-4">
                 <div className="flex flex-wrap items-start justify-between gap-3">
                   {editingRequestId === request.id ? (
                     <form className="w-full space-y-3" onSubmit={(event) => void saveRequestDetails(request, event)}>
@@ -348,7 +350,7 @@ export function KnowledgeBasePortal({ mode }: { mode: PortalMode }) {
                       </label>
                       <label className="block text-sm font-medium text-ink">
                         Visibility
-                        <select className="mt-1 h-10 w-full rounded-md border border-slate-300 bg-white px-3 text-sm" value={editVisibility} onChange={(event) => setEditVisibility(event.target.value as KnowledgeBaseVisibility)}>
+                        <select className="cura-field" value={editVisibility} onChange={(event) => setEditVisibility(event.target.value as KnowledgeBaseVisibility)}>
                           <option value="private">Private (only me)</option>
                           <option value="restricted">Restricted</option>
                         </select>
@@ -365,9 +367,9 @@ export function KnowledgeBasePortal({ mode }: { mode: PortalMode }) {
                   ) : (
                     <div>
                       <h3 className="font-semibold text-ink">{request.name}</h3>
-                      <p className="mt-1 text-sm text-slate-600">{request.description || "No description provided."}</p>
-                      {request.review_reason ? <p className="mt-2 text-sm text-amber-900">Reviewer feedback: {request.review_reason}</p> : null}
-                      <p className="mt-2 text-xs text-slate-500">Updated {formatDateTime(request.updated_at)}</p>
+                      <p className="mt-1 text-sm text-ink-muted">{request.description || "No description provided."}</p>
+                      {request.review_reason ? <p className="mt-2 text-sm text-[rgb(var(--warning-fg))]">Reviewer feedback: {request.review_reason}</p> : null}
+                      <p className="mt-2 text-xs text-ink-soft">Updated {formatDateTime(request.updated_at)}</p>
                     </div>
                   )}
                   <StatusBadge tone={requestTone(request.state)}>{request.state.replaceAll("_", " ")}</StatusBadge>
@@ -375,7 +377,7 @@ export function KnowledgeBasePortal({ mode }: { mode: PortalMode }) {
                 {request.state === "draft" || request.state === "changes_requested" ? (
                   <div className="mt-3 flex flex-wrap items-center gap-3">
                     {editingRequestId !== request.id ? <Button size="small" variant="ghost" onClick={() => beginEditingRequest(request)} disabled={working !== null}>Edit details</Button> : null}
-                    <label className="text-xs font-medium text-slate-700">
+                    <label className="text-xs font-medium text-ink-muted">
                       Add a document
                       <Input
                         className="mt-1 h-8 max-w-xs text-xs"
@@ -393,7 +395,7 @@ export function KnowledgeBasePortal({ mode }: { mode: PortalMode }) {
                 ) : null}
               </section>
             ))}
-            {requests.length === 0 ? <p className="text-sm text-slate-600">No requests yet.</p> : null}
+            {requests.length === 0 ? <p className="text-sm text-ink-muted">No requests yet.</p> : null}
           </CardContent>
         </Card>
       )}

@@ -126,6 +126,7 @@ export function ProviderSetupWorkspace() {
   const [profileRole, setProfileRole] = useState<(typeof providerRoles)[number]>("generation");
   const [profileModelId, setProfileModelId] = useState("");
   const [profileSettingsText, setProfileSettingsText] = useState("");
+  const [ollamaModelToPull, setOllamaModelToPull] = useState("");
   const [rebuildDimensions, setRebuildDimensions] = useState("768");
   const [runtimeMode, setRuntimeMode] = useState<DeploymentMode>("local");
   const [runtimeProfileIds, setRuntimeProfileIds] = useState<Record<string, string>>({});
@@ -433,6 +434,34 @@ export function ProviderSetupWorkspace() {
     }
   }
 
+  async function pullOllamaModel() {
+    if (!selectedConnection || selectedConnection.provider_type !== "ollama" || !accessToken) {
+      return;
+    }
+    const modelId = ollamaModelToPull.trim();
+    if (!modelId) {
+      setError("Enter the Ollama model name or tag to pull.");
+      return;
+    }
+    setWorking("pull-ollama");
+    setError(null);
+    setNotice(null);
+    try {
+      const response = await apiRequest<ProviderModelsResponse>(
+        `/provider-connections/${selectedConnection.id}/models/pull`,
+        { method: "POST", accessToken, json: { model_id: modelId } }
+      );
+      setModels(response.items);
+      setOllamaModelToPull("");
+      setNotice(`${modelId} was pulled into the private Ollama volume and is ready to validate.`);
+      await loadConnections();
+    } catch (requestError) {
+      setError(isApiError(requestError) ? requestError.message : "Unable to pull the Ollama model.");
+    } finally {
+      setWorking(null);
+    }
+  }
+
   async function validateModel(model: ProviderModel) {
     if (!selectedConnection || !accessToken) {
       return;
@@ -646,31 +675,31 @@ export function ProviderSetupWorkspace() {
   return (
     <div className="space-y-6">
       <div>
-        <p className="text-sm font-semibold text-teal">Provider administration</p>
-        <h1 className="mt-1 text-2xl font-bold text-ink">Configure generation and retrieval roles</h1>
-        <p className="mt-2 text-sm leading-6 text-slate-700">
+        <p className="cura-eyebrow">Provider administration</p>
+        <h1 className="cura-title mt-2">Configure generation and retrieval roles</h1>
+        <p className="cura-lede mt-3">
           Connections, credentials, models, and runtime activation are separate decisions. Secrets are sent only to the backend and are never shown again after submission.
         </p>
       </div>
 
-      {error ? <p role="alert" className="rounded-lg bg-red-50 p-4 text-sm text-red-800">{error}</p> : null}
-      {notice ? <p className="rounded-lg bg-emerald-50 p-4 text-sm text-emerald-800">{notice}</p> : null}
+      {error ? <p role="alert" className="cura-alert-danger p-4 text-sm">{error}</p> : null}
+      {notice ? <p className="cura-alert-success p-4 text-sm">{notice}</p> : null}
 
       <div className="grid gap-6 xl:grid-cols-[22rem_minmax(0,1fr)]">
         <div className="space-y-6">
           <Card>
             <CardHeader>
-              <p className="text-sm font-semibold text-teal">1–4. Connection</p>
+              <p className="cura-eyebrow">1–4. Connection</p>
               <h2 className="text-lg font-bold">Deployment and credentials</h2>
             </CardHeader>
             <CardContent>
-              {loading ? <p className="text-sm text-slate-600">Loading provider catalog…</p> : null}
+              {loading ? <p className="text-sm text-ink-muted">Loading provider catalog…</p> : null}
               {!loading ? (
                 <form className="space-y-4" onSubmit={(event) => void createConnection(event)}>
                   <label className="block space-y-1.5 text-sm font-medium text-ink">
                     Deployment mode
                     <select
-                      className="h-10 w-full rounded-md border border-slate-300 bg-white px-3 text-sm text-ink focus:border-teal focus:outline-none focus:ring-2 focus:ring-teal/20"
+                      className="cura-field"
                       value={draft.deployment_mode}
                       onChange={(event) => changeConnectionDeploymentMode(event.target.value as DeploymentMode)}
                     >
@@ -682,7 +711,7 @@ export function ProviderSetupWorkspace() {
                   <label className="block space-y-1.5 text-sm font-medium text-ink">
                     Provider
                     <select
-                      className="h-10 w-full rounded-md border border-slate-300 bg-white px-3 text-sm text-ink focus:border-teal focus:outline-none focus:ring-2 focus:ring-teal/20"
+                      className="cura-field"
                       value={selectedProviderType}
                       onChange={(event) => setSelectedProviderType(event.target.value)}
                     >
@@ -716,10 +745,10 @@ export function ProviderSetupWorkspace() {
                         }))}
                         required={field.required}
                       />
-                      {field.help_text ? <span className="text-xs font-normal text-slate-500">{field.help_text}</span> : null}
+                      {field.help_text ? <span className="text-xs font-normal text-ink-soft">{field.help_text}</span> : null}
                     </label>
                   ))}
-                  <p className="rounded-md bg-mist p-3 text-xs leading-5 text-slate-700">
+                  <p className="rounded-md bg-mist p-3 text-xs leading-5 text-ink-muted">
                     Connection settings are saved with this provider connection. Credentials use a
                     separate encrypted field and are cleared from this form after submission.
                   </p>
@@ -729,7 +758,7 @@ export function ProviderSetupWorkspace() {
                       {showSecrets ? "Hide secret fields" : "Show secret fields"}
                     </Button>
                   ) : null}
-                  <label className="flex items-start gap-2 text-sm text-slate-700">
+                  <label className="flex items-start gap-2 text-sm text-ink-muted">
                     <input
                       type="checkbox"
                       checked={draft.privacy_acknowledged}
@@ -738,7 +767,7 @@ export function ProviderSetupWorkspace() {
                     />
                     I understand whether retrieved context may leave this private environment.
                   </label>
-                  <label className="flex items-start gap-2 text-sm text-slate-700">
+                  <label className="flex items-start gap-2 text-sm text-ink-muted">
                     <input
                       type="checkbox"
                       checked={draft.allow_local_to_cloud_fallback}
@@ -750,7 +779,7 @@ export function ProviderSetupWorkspace() {
                   <label className="block space-y-1.5 text-sm font-medium text-ink">
                     Sensitive-data policy
                     <select
-                      className="h-10 w-full rounded-md border border-slate-300 bg-white px-3 text-sm text-ink focus:border-teal focus:outline-none focus:ring-2 focus:ring-teal/20"
+                      className="cura-field"
                       value={draft.sensitive_data_policy}
                       onChange={(event) => setDraft((current) => ({ ...current, sensitive_data_policy: event.target.value as SensitiveDataPolicy }))}
                     >
@@ -776,7 +805,7 @@ export function ProviderSetupWorkspace() {
             <CardHeader>
               <div className="flex flex-wrap items-center justify-between gap-3">
                 <div>
-                  <p className="text-sm font-semibold text-teal">Embedding index migration</p>
+                  <p className="cura-eyebrow">Embedding index migration</p>
                   <h2 className="text-lg font-bold">Build, inspect, and activate</h2>
                 </div>
                 <Button type="button" size="small" variant="ghost" onClick={() => void loadEmbeddingIndexes()} disabled={working !== null}>
@@ -785,7 +814,7 @@ export function ProviderSetupWorkspace() {
               </div>
             </CardHeader>
             <CardContent className="space-y-4">
-              <p className="text-sm leading-6 text-slate-700">
+              <p className="text-sm leading-6 text-ink-muted">
                 Changing an embedding model creates a new index version. It must finish building and pass integrity checks before activation; active retrieval is never mixed with the candidate vectors.
               </p>
               <div className="flex flex-wrap items-end gap-3">
@@ -797,13 +826,13 @@ export function ProviderSetupWorkspace() {
                   <RefreshCw className="mr-2 h-4 w-4" aria-hidden="true" /> Build new index
                 </Button>
               </div>
-              {embeddingIndexes.length === 0 ? <p className="text-sm text-slate-600">No embedding index has been created yet.</p> : null}
+              {embeddingIndexes.length === 0 ? <p className="text-sm text-ink-muted">No embedding index has been created yet.</p> : null}
               <div className="space-y-2">
                 {embeddingIndexes.map((index) => (
-                  <div key={index.id} className="flex flex-wrap items-center justify-between gap-3 rounded-lg border border-slate-200 p-3 text-sm">
+                  <div key={index.id} className="flex flex-wrap items-center justify-between gap-3 rounded-lg border border-line/20 p-3 text-sm">
                     <div>
                       <p className="font-semibold text-ink">Index v{index.version} · {index.model}</p>
-                      <p className="mt-1 text-xs text-slate-600">{index.provider} · {index.dimensions.toLocaleString()} dimensions</p>
+                      <p className="mt-1 text-xs text-ink-muted">{index.provider} · {index.dimensions.toLocaleString()} dimensions</p>
                     </div>
                     <div className="flex items-center gap-2">
                       <StatusBadge tone={index.status === "active" ? "positive" : index.status === "failed" ? "danger" : "warning"}>{index.status}</StatusBadge>
@@ -819,20 +848,20 @@ export function ProviderSetupWorkspace() {
 
           <Card>
             <CardHeader>
-              <p className="text-sm font-semibold text-teal">Saved connections</p>
+              <p className="cura-eyebrow">Saved connections</p>
               <h2 className="text-lg font-bold">Provider inventory</h2>
             </CardHeader>
             <CardContent className="space-y-2">
-              {connections.length === 0 ? <p className="text-sm text-slate-600">No provider connections are saved.</p> : null}
+              {connections.length === 0 ? <p className="text-sm text-ink-muted">No provider connections are saved.</p> : null}
               {connections.map((connection) => (
-                <div key={connection.id} className={cn("rounded-lg border p-3", selectedConnection?.id === connection.id ? "border-teal bg-teal/5" : "border-slate-200")}>
+                <div key={connection.id} className={cn("rounded-lg border p-3", selectedConnection?.id === connection.id ? "border-teal bg-teal/5" : "border-line/20")}>
                   <button type="button" className="w-full text-left" onClick={() => void selectConnection(connection)}>
                     <div className="flex flex-wrap items-center justify-between gap-2">
                       <p className="font-semibold text-ink">{connection.name}</p>
                       <StatusBadge tone={connectionTone(connection.status)}>{connection.status}</StatusBadge>
                     </div>
-                    <p className="mt-1 text-xs text-slate-600">{connection.provider_type} · {connection.deployment_mode}</p>
-                    <p className="mt-1 text-xs text-slate-500">Secret {connection.secret_hint ?? "not configured"}</p>
+                    <p className="mt-1 text-xs text-ink-muted">{connection.provider_type} · {connection.deployment_mode}</p>
+                    <p className="mt-1 text-xs text-ink-soft">Secret {connection.secret_hint ?? "not configured"}</p>
                   </button>
                   <div className="mt-2 flex justify-end">
                     <Button type="button" size="small" variant="ghost" onClick={() => void deleteConnection(connection)} disabled={working !== null}>
@@ -850,7 +879,7 @@ export function ProviderSetupWorkspace() {
             <CardHeader>
               <div className="flex flex-wrap items-center justify-between gap-3">
                 <div>
-                  <p className="text-sm font-semibold text-teal">5–7. Models</p>
+                  <p className="cura-eyebrow">5–7. Models</p>
                   <h2 className="text-lg font-bold">Discover and validate capabilities</h2>
                 </div>
                 <Button type="button" variant="secondary" onClick={() => void discoverModels()} disabled={!selectedConnection || working !== null}>
@@ -859,14 +888,33 @@ export function ProviderSetupWorkspace() {
               </div>
             </CardHeader>
             <CardContent className="space-y-3">
-              {!selectedConnection ? <p className="text-sm text-slate-600">Select a saved connection to discover its models.</p> : null}
-              {selectedConnection && models.length === 0 ? <p className="text-sm text-slate-600">No models have been discovered for this connection.</p> : null}
+              {!selectedConnection ? <p className="text-sm text-ink-muted">Select a saved connection to discover its models.</p> : null}
+              {selectedConnection?.provider_type === "ollama" ? (
+                <div className="rounded-lg border border-teal/20 bg-teal/5 p-3">
+                  <p className="text-sm font-semibold text-ink">Pull a local Ollama model</p>
+                  <p className="mt-1 text-xs text-ink-muted">This downloads the exact model into Ollama’s private Compose volume. It does not grant the application Docker access.</p>
+                  <div className="mt-3 flex flex-wrap gap-2">
+                    <Input
+                      value={ollamaModelToPull}
+                      onChange={(event) => setOllamaModelToPull(event.target.value)}
+                      placeholder="e.g. llama3.2 or nomic-embed-text"
+                      aria-label="Ollama model to pull"
+                      className="min-w-[16rem] flex-1"
+                      disabled={working !== null}
+                    />
+                    <Button type="button" variant="secondary" onClick={() => void pullOllamaModel()} disabled={working !== null || !ollamaModelToPull.trim()}>
+                      {working === "pull-ollama" ? "Pulling…" : "Pull model"}
+                    </Button>
+                  </div>
+                </div>
+              ) : null}
+              {selectedConnection && models.length === 0 ? <p className="text-sm text-ink-muted">No models have been discovered for this connection.</p> : null}
               {models.map((model) => (
-                <article key={model.id} className="rounded-lg border border-slate-200 p-4 text-sm">
+                <article key={model.id} className="rounded-lg border border-line/20 p-4 text-sm">
                   <div className="flex flex-wrap items-start justify-between gap-3">
                     <div>
                       <p className="font-semibold text-ink">{model.display_name}</p>
-                      <p className="mt-1 text-xs text-slate-500">{model.provider_model_id}</p>
+                      <p className="mt-1 text-xs text-ink-soft">{model.provider_model_id}</p>
                     </div>
                     <Button type="button" size="small" variant="secondary" onClick={() => void validateModel(model)} disabled={working !== null}>
                       <ShieldCheck className="mr-1 h-3.5 w-3.5" aria-hidden="true" /> Validate
@@ -886,7 +934,7 @@ export function ProviderSetupWorkspace() {
 
           <Card>
             <CardHeader>
-              <p className="text-sm font-semibold text-teal">8–9. Model roles</p>
+              <p className="cura-eyebrow">8–9. Model roles</p>
               <h2 className="text-lg font-bold">Create a profile</h2>
             </CardHeader>
             <CardContent>
@@ -897,13 +945,13 @@ export function ProviderSetupWorkspace() {
                 </label>
                 <label className="block space-y-1.5 text-sm font-medium text-ink">
                   Role
-                  <select className="h-10 w-full rounded-md border border-slate-300 bg-white px-3 text-sm text-ink" value={profileRole} onChange={(event) => setProfileRole(event.target.value as typeof profileRole)}>
+                  <select className="cura-field" value={profileRole} onChange={(event) => setProfileRole(event.target.value as typeof profileRole)}>
                     {roleOptions.map((role) => <option key={role} value={role}>{titleize(role)}</option>)}
                   </select>
                 </label>
                 <label className="block space-y-1.5 text-sm font-medium text-ink md:col-span-2">
                   Model
-                  <select className="h-10 w-full rounded-md border border-slate-300 bg-white px-3 text-sm text-ink" value={profileModelId} onChange={(event) => setProfileModelId(event.target.value)}>
+                  <select className="cura-field" value={profileModelId} onChange={(event) => setProfileModelId(event.target.value)}>
                     <option value="">Select a discovered model</option>
                     {models.map((model) => <option key={model.id} value={model.provider_model_id}>{model.display_name}</option>)}
                   </select>
@@ -921,7 +969,7 @@ export function ProviderSetupWorkspace() {
               {profiles.length > 0 ? (
                 <div className="mt-5 space-y-2">
                   <p className="text-sm font-semibold text-ink">Saved model profiles</p>
-                  {profiles.map((profile) => <p key={profile.id} className="rounded-md bg-mist px-3 py-2 text-sm text-slate-700">{profile.name} · {titleize(profile.role)} · {profile.provider_model_id}</p>)}
+                  {profiles.map((profile) => <p key={profile.id} className="rounded-md bg-mist px-3 py-2 text-sm text-ink-muted">{profile.name} · {titleize(profile.role)} · {profile.provider_model_id}</p>)}
                 </div>
               ) : null}
             </CardContent>
@@ -929,18 +977,18 @@ export function ProviderSetupWorkspace() {
 
           <Card>
             <CardHeader>
-              <p className="text-sm font-semibold text-teal">10–12. Runtime configuration</p>
+              <p className="cura-eyebrow">10–12. Runtime configuration</p>
               <h2 className="text-lg font-bold">Validate, review privacy, and activate</h2>
             </CardHeader>
             <CardContent className="space-y-5">
               <div className="grid gap-4 md:grid-cols-2">
                 <label className="block space-y-1.5 text-sm font-medium text-ink">
                   Runtime mode
-                  <select className="h-10 w-full rounded-md border border-slate-300 bg-white px-3 text-sm text-ink" value={runtimeMode} onChange={(event) => setRuntimeMode(event.target.value as DeploymentMode)}>
+                  <select className="cura-field" value={runtimeMode} onChange={(event) => setRuntimeMode(event.target.value as DeploymentMode)}>
                     {(["local", "cloud", "hybrid"] as DeploymentMode[]).map((mode) => <option key={mode} value={mode}>{titleize(mode)}</option>)}
                   </select>
                 </label>
-                <div className="rounded-lg bg-mist p-3 text-sm text-slate-700">
+                <div className="rounded-lg bg-mist p-3 text-sm text-ink-muted">
                   <p className="font-semibold text-ink">Current status</p>
                   <p className="mt-1">{currentConfig ? `Version ${currentConfig.version} · ${titleize(currentConfig.deployment_mode)}` : "No runtime configuration is active."}</p>
                 </div>
@@ -951,7 +999,7 @@ export function ProviderSetupWorkspace() {
                   return (
                     <label key={role} className="block space-y-1.5 text-sm font-medium text-ink">
                       {titleize(role)} profile{role === "generation" || role === "embeddings" ? " (required)" : ""}
-                      <select className="h-10 w-full rounded-md border border-slate-300 bg-white px-3 text-sm text-ink" value={runtimeProfileIds[role] ?? ""} onChange={(event) => setRuntimeProfileIds((current) => ({ ...current, [role]: event.target.value }))}>
+                      <select className="cura-field" value={runtimeProfileIds[role] ?? ""} onChange={(event) => setRuntimeProfileIds((current) => ({ ...current, [role]: event.target.value }))}>
                         <option value="">Not selected</option>
                         {matchingProfiles.map((profile) => <option key={profile.id} value={profile.id}>{profile.name}</option>)}
                       </select>
@@ -959,16 +1007,16 @@ export function ProviderSetupWorkspace() {
                   );
                 })}
               </div>
-              <label className="flex items-start gap-2 text-sm leading-6 text-slate-700">
+              <label className="flex items-start gap-2 text-sm leading-6 text-ink-muted">
                 <input type="checkbox" checked={runtimeAcknowledged} onChange={(event) => setRuntimeAcknowledged(event.target.checked)} className="mt-1 h-4 w-4 accent-teal" />
                 I approve the selected privacy scope and understand when retrieved context may leave the private environment.
               </label>
-              <label className="flex items-start gap-2 text-sm leading-6 text-slate-700">
+              <label className="flex items-start gap-2 text-sm leading-6 text-ink-muted">
                 <input type="checkbox" checked={runtimeFallback} onChange={(event) => setRuntimeFallback(event.target.checked)} className="mt-1 h-4 w-4 accent-teal" />
                 Allow approved local-to-cloud fallback for new requests only.
               </label>
               {validation ? (
-                <section className={cn("rounded-lg p-4 text-sm", validation.valid ? "bg-emerald-50 text-emerald-800" : "bg-amber-50 text-amber-900")}>
+                <section className={cn("rounded-lg p-4 text-sm", validation.valid ? "cura-alert-success" : "cura-alert-warning")}>
                   <p className="font-semibold">{validation.valid ? "Configuration is valid" : "Configuration needs attention"}</p>
                   {validation.embedding_index_status ? <p className="mt-1">Embedding index: {validation.embedding_index_status}</p> : null}
                   {validation.errors.length > 0 ? <ul className="mt-2 list-disc space-y-1 pl-5">{validation.errors.map((item) => <li key={item}>{item}</li>)}</ul> : null}
@@ -987,16 +1035,16 @@ export function ProviderSetupWorkspace() {
 
           <Card>
             <CardHeader>
-              <p className="text-sm font-semibold text-teal">Configuration history</p>
+              <p className="cura-eyebrow">Configuration history</p>
               <h2 className="text-lg font-bold">Rollback only to validated versions</h2>
             </CardHeader>
             <CardContent className="space-y-3">
-              {history.length === 0 ? <p className="text-sm text-slate-600">No configuration versions have been activated.</p> : null}
+              {history.length === 0 ? <p className="text-sm text-ink-muted">No configuration versions have been activated.</p> : null}
               {history.map((configuration) => (
-                <div key={configuration.id} className="flex flex-wrap items-center justify-between gap-3 rounded-lg border border-slate-200 p-3 text-sm">
+                <div key={configuration.id} className="flex flex-wrap items-center justify-between gap-3 rounded-lg border border-line/20 p-3 text-sm">
                   <div>
                     <p className="font-semibold text-ink">Version {configuration.version}</p>
-                    <p className="mt-1 text-xs text-slate-600">{titleize(configuration.deployment_mode)} · activated {formatDateTime(configuration.activated_at)}</p>
+                    <p className="mt-1 text-xs text-ink-muted">{titleize(configuration.deployment_mode)} · activated {formatDateTime(configuration.activated_at)}</p>
                   </div>
                   <Button type="button" size="small" variant="secondary" onClick={() => void rollback(configuration.version)} disabled={working !== null || currentConfig?.version === configuration.version}>
                     <RotateCcw className="mr-1 h-3.5 w-3.5" aria-hidden="true" /> Roll back

@@ -42,11 +42,11 @@ export function LoginForm() {
   }
 
   return (
-    <Card className="mx-auto w-full max-w-md">
+    <Card className="w-full">
       <CardHeader>
-        <p className="text-3xl font-bold tracking-tight text-ink">Cura</p>
-        <h1 className="text-xl font-semibold text-slate-800">Sign in to the synthetic demo</h1>
-        <p className="text-sm text-slate-600">
+        <p className="font-display text-3xl font-semibold tracking-tight text-ink">Cura</p>
+        <h1 className="text-lg font-semibold text-ink">Sign in to the synthetic demo</h1>
+        <p className="text-sm text-ink-muted">
           Demo credentials are pre-filled. The token stays in memory and clears on reload.
         </p>
       </CardHeader>
@@ -73,7 +73,7 @@ export function LoginForm() {
             />
           </label>
           {error ? (
-            <p role="alert" className="rounded-md bg-red-50 p-3 text-sm text-red-700">
+            <p role="alert" className="cura-alert-danger p-3 text-sm">
               {error}
             </p>
           ) : null}

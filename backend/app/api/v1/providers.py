@@ -8,6 +8,7 @@ from sqlalchemy.exc import IntegrityError
 from sqlalchemy.orm import Session
 
 from app.api.dependencies import require_roles
+from app.audit.service import record_audit_event
 from app.core.config import get_settings
 from app.db.session import get_db
 from app.models.domain import (
@@ -34,6 +35,7 @@ from app.providers.service import (
     normalize_connection_settings,
     provider_connection_public,
     provider_model_public,
+    pull_ollama_model,
     rollback_runtime_configuration,
     runtime_public,
     validate_model,
@@ -49,6 +51,7 @@ from app.schemas.providers import (
     ModelProfilePatch,
     ModelProfileResponse,
     ModelValidationResponse,
+    OllamaModelPullRequest,
     ProviderCatalogEntryPublic,
     ProviderCatalogResponse,
     ProviderConnectionCreate,
@@ -139,6 +142,7 @@ def _connection_fields(keys: tuple[str, ...]) -> list[ProviderFormFieldPublic]:
 @router.get("/providers/catalog", response_model=ProviderCatalogResponse)
 def provider_catalog(current_user: AdminOnly) -> ProviderCatalogResponse:
     del current_user
+    settings = get_settings()
     return ProviderCatalogResponse(
         items=[
             ProviderCatalogEntryPublic(
@@ -151,6 +155,10 @@ def provider_catalog(current_user: AdminOnly) -> ProviderCatalogResponse:
                 connection_fields=_connection_fields(descriptor.connection_fields),
             )
             for descriptor in DEFAULT_PROVIDER_REGISTRY.list()
+            if (
+                not descriptor.is_local
+                or descriptor.provider_type.value in settings.parsed_local_runtime_allowlist
+            )
         ]
     )
 
@@ -320,6 +328,38 @@ async def discover_connection_models(
         models = await discover_models(session, connection=connection, settings=get_settings())
         session.commit()
     except ProviderError as error:
+        session.rollback()
+        raise _provider_error(error) from error
+    return ProviderModelsResponse(items=[provider_model_public(model) for model in models])
+
+
+@router.post(
+    "/provider-connections/{connection_id}/models/pull", response_model=ProviderModelsResponse
+)
+async def pull_connection_ollama_model(
+    connection_id: str,
+    payload: OllamaModelPullRequest,
+    current_user: AdminOnly,
+    session: DbSession,
+) -> ProviderModelsResponse:
+    connection = _connection_or_404(session, connection_id)
+    try:
+        models = await pull_ollama_model(
+            session,
+            connection=connection,
+            model_id=payload.model_id,
+            settings=get_settings(),
+        )
+        record_audit_event(
+            session,
+            action="provider_connection.ollama_model_pulled",
+            resource_type="provider_connection",
+            resource_id=connection.id,
+            actor_id=current_user.id,
+            metadata={"model_id": payload.model_id},
+        )
+        session.commit()
+    except (ProviderConfigurationError, ProviderError) as error:
         session.rollback()
         raise _provider_error(error) from error
     return ProviderModelsResponse(items=[provider_model_public(model) for model in models])

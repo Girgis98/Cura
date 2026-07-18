@@ -19,7 +19,8 @@ import type {
   KnowledgeBaseListResponse,
   KnowledgeBaseResponse,
   KnowledgeDocument,
-  RetrievalTestResponse
+  RetrievalTestResponse,
+  SpaceIngestionSettings
 } from "@/lib/types";
 import { cn } from "@/lib/utils";
 
@@ -43,6 +44,9 @@ export function KnowledgeBaseWorkspace() {
   const [selectedKnowledgeBaseId, setSelectedKnowledgeBaseId] = useState("");
   const [newSpaceName, setNewSpaceName] = useState("");
   const [newSpaceDescription, setNewSpaceDescription] = useState("");
+  const [chunkWindowTokens, setChunkWindowTokens] = useState("400");
+  const [chunkOverlapPercent, setChunkOverlapPercent] = useState("15");
+  const [minimumChunkTokens, setMinimumChunkTokens] = useState("40");
   const [selectedDocument, setSelectedDocument] = useState<KnowledgeDocument | null>(null);
   const [preview, setPreview] = useState<DocumentPreview | null>(null);
   const [file, setFile] = useState<File | null>(null);
@@ -65,6 +69,14 @@ export function KnowledgeBaseWorkspace() {
     () => scopedDocuments.some((document) => document.status === "queued" || document.status === "processing"),
     [scopedDocuments]
   );
+
+  const effectiveOverlapTokens = useMemo(() => {
+    const window = Number(chunkWindowTokens);
+    const percent = Number(chunkOverlapPercent);
+    return Number.isFinite(window) && Number.isFinite(percent)
+      ? Math.round((window * percent) / 100)
+      : 0;
+  }, [chunkOverlapPercent, chunkWindowTokens]);
 
   const loadDocuments = useCallback(async () => {
     if (!accessToken) {
@@ -105,6 +117,46 @@ export function KnowledgeBaseWorkspace() {
     }, 3_000);
     return () => window.clearInterval(intervalId);
   }, [hasActiveIngestion, loadDocuments]);
+
+  useEffect(() => {
+    if (!selectedSpace) return;
+    const settings = selectedSpace.ingestion_settings;
+    setChunkWindowTokens(String(settings.chunk_size_tokens));
+    setChunkOverlapPercent(
+      String(Math.round((settings.chunk_overlap_tokens / settings.chunk_size_tokens) * 100))
+    );
+    setMinimumChunkTokens(String(settings.minimum_chunk_tokens));
+  }, [selectedSpace]);
+
+  function requestedIngestionSettings(): SpaceIngestionSettings | null {
+    const chunkSize = Number(chunkWindowTokens);
+    const overlapPercent = Number(chunkOverlapPercent);
+    const minimumChunk = Number(minimumChunkTokens);
+    const overlapTokens = Math.round((chunkSize * overlapPercent) / 100);
+    if (
+      !Number.isInteger(chunkSize) ||
+      chunkSize < 100 ||
+      chunkSize > 1_600 ||
+      !Number.isFinite(overlapPercent) ||
+      overlapPercent < 0 ||
+      !Number.isInteger(minimumChunk) ||
+      minimumChunk < 20 ||
+      minimumChunk > 400 ||
+      overlapTokens < 0 ||
+      overlapTokens > 400 ||
+      overlapTokens >= chunkSize
+    ) {
+      setError(
+        "Use a 100–1,600 token window, a 20–400 token minimum, and an overlap below both the window and 400 tokens."
+      );
+      return null;
+    }
+    return {
+      chunk_size_tokens: chunkSize,
+      chunk_overlap_tokens: overlapTokens,
+      minimum_chunk_tokens: minimumChunk
+    };
+  }
 
   async function selectDocument(document: KnowledgeDocument) {
     if (!accessToken) {
@@ -237,6 +289,8 @@ export function KnowledgeBaseWorkspace() {
   async function createSpace(event: FormEvent<HTMLFormElement>) {
     event.preventDefault();
     if (!accessToken || !newSpaceName.trim()) return;
+    const ingestionSettings = requestedIngestionSettings();
+    if (!ingestionSettings) return;
     setWorking("create-space");
     setError(null);
     try {
@@ -247,7 +301,8 @@ export function KnowledgeBaseWorkspace() {
           name: newSpaceName.trim(),
           description: newSpaceDescription.trim(),
           visibility: "restricted",
-          access_rules: {}
+          access_rules: {},
+          ingestion_settings: ingestionSettings
         }
       });
       setSpaces((current) => [...current, response.knowledge_base].sort((a, b) => a.name.localeCompare(b.name)));
@@ -256,6 +311,38 @@ export function KnowledgeBaseWorkspace() {
       setNewSpaceDescription("");
     } catch (requestError) {
       setError(isApiError(requestError) ? requestError.message : "Unable to create the knowledge base.");
+    } finally {
+      setWorking(null);
+    }
+  }
+
+  async function saveIngestionSettings(event: FormEvent<HTMLFormElement>) {
+    event.preventDefault();
+    if (!accessToken || !selectedSpace) return;
+    const ingestionSettings = requestedIngestionSettings();
+    if (!ingestionSettings) return;
+    setWorking("ingestion-settings");
+    setError(null);
+    try {
+      const response = await apiRequest<KnowledgeBaseResponse>(
+        `/knowledge-bases/${selectedSpace.id}`,
+        {
+          method: "PATCH",
+          accessToken,
+          json: { ingestion_settings: ingestionSettings }
+        }
+      );
+      setSpaces((current) =>
+        current.map((space) =>
+          space.id === response.knowledge_base.id ? response.knowledge_base : space
+        )
+      );
+    } catch (requestError) {
+      setError(
+        isApiError(requestError)
+          ? requestError.message
+          : "Unable to save the ingestion settings."
+      );
     } finally {
       setWorking(null);
     }
@@ -281,33 +368,77 @@ export function KnowledgeBaseWorkspace() {
   return (
     <div className="space-y-6">
       <div>
-        <p className="text-sm font-semibold text-teal">Knowledge base administration</p>
-        <h1 className="mt-1 text-2xl font-bold text-ink">Private document ingestion</h1>
-        <p className="mt-2 text-sm leading-6 text-slate-700">
+        <p className="cura-eyebrow">Knowledge base administration</p>
+        <h1 className="cura-title mt-2">Private document ingestion</h1>
+        <p className="cura-lede mt-3">
           Upload supported private documents, inspect provenance-preserving chunks, and test retrieval before using material in patient conversations.
         </p>
       </div>
 
       {error ? (
-        <p role="alert" className="rounded-lg bg-red-50 p-4 text-sm text-red-800">
+        <p role="alert" className="cura-alert-danger p-4 text-sm">
           {error}
         </p>
       ) : null}
 
       <Card>
         <CardHeader>
-          <p className="text-sm font-semibold text-teal">Knowledge-base space</p>
+          <p className="cura-eyebrow">Knowledge-base space</p>
           <h2 className="text-lg font-bold">Create, prepare, and publish a space</h2>
         </CardHeader>
         <CardContent className="grid gap-5 lg:grid-cols-2">
           <form className="grid gap-3 sm:grid-cols-2" onSubmit={(event) => void createSpace(event)}>
             <label className="text-sm font-medium text-ink">Space name<Input value={newSpaceName} onChange={(event) => setNewSpaceName(event.target.value)} maxLength={200} required /></label>
             <label className="text-sm font-medium text-ink">Description<Input value={newSpaceDescription} onChange={(event) => setNewSpaceDescription(event.target.value)} maxLength={4000} /></label>
+            <fieldset className="grid gap-3 rounded-lg border border-line/20 p-3 sm:col-span-2 sm:grid-cols-3">
+              <legend className="px-1 text-sm font-semibold text-ink">Initial chunking</legend>
+              <label className="text-sm font-medium text-ink">
+                Window (tokens)
+                <Input type="number" min={100} max={1600} value={chunkWindowTokens} onChange={(event) => setChunkWindowTokens(event.target.value)} required />
+              </label>
+              <label className="text-sm font-medium text-ink">
+                Overlap (% of window)
+                <Input type="number" min={0} max={100} step={1} value={chunkOverlapPercent} onChange={(event) => setChunkOverlapPercent(event.target.value)} required />
+              </label>
+              <label className="text-sm font-medium text-ink">
+                Minimum chunk (tokens)
+                <Input type="number" min={20} max={400} value={minimumChunkTokens} onChange={(event) => setMinimumChunkTokens(event.target.value)} required />
+              </label>
+              <p className="text-xs leading-5 text-ink-muted sm:col-span-3">
+                Current effective overlap: {effectiveOverlapTokens} tokens. The backend caps overlap at 400 tokens and requires it to stay below the window.
+              </p>
+            </fieldset>
             <div className="sm:col-span-2"><Button type="submit" disabled={working !== null}>Create draft space</Button></div>
           </form>
           <div className="space-y-3">
-            <label className="block text-sm font-medium text-ink">Selected space<select className="mt-1 h-10 w-full rounded-md border border-slate-300 bg-white px-3 text-sm" value={selectedKnowledgeBaseId} onChange={(event) => setSelectedKnowledgeBaseId(event.target.value)}><option value="">Choose a space</option>{spaces.map((space) => <option key={space.id} value={space.id}>{space.name} · {space.status}</option>)}</select></label>
+            <label className="block text-sm font-medium text-ink">Selected space<select className="cura-field mt-1" value={selectedKnowledgeBaseId} onChange={(event) => setSelectedKnowledgeBaseId(event.target.value)}><option value="">Choose a space</option>{spaces.map((space) => <option key={space.id} value={space.id}>{space.name} · {space.status}</option>)}</select></label>
             {selectedSpace ? <div className="flex items-center gap-3"><StatusBadge tone={selectedSpace.status === "published" ? "positive" : selectedSpace.status === "processing" ? "warning" : "neutral"}>{selectedSpace.status}</StatusBadge><Button type="button" variant="secondary" onClick={() => void publishSpace()} disabled={working !== null || selectedSpace.status === "published"}>Publish when documents are ready</Button></div> : null}
+            {selectedSpace ? (
+              <form className="space-y-3 rounded-lg border border-line/20 p-3" onSubmit={(event) => void saveIngestionSettings(event)}>
+                <div>
+                  <p className="text-sm font-semibold text-ink">Space ingestion settings</p>
+                  <p className="mt-1 text-xs leading-5 text-ink-muted">
+                    These settings apply to future uploads. Preserve citation history by uploading a new document version when changing the chunk layout of existing ready material.
+                  </p>
+                </div>
+                <label className="block text-sm font-medium text-ink">
+                  Chunk window (tokens)
+                  <Input type="number" min={100} max={1600} value={chunkWindowTokens} onChange={(event) => setChunkWindowTokens(event.target.value)} required />
+                </label>
+                <label className="block text-sm font-medium text-ink">
+                  Chunk overlap (% of window)
+                  <Input type="number" min={0} max={100} step={1} value={chunkOverlapPercent} onChange={(event) => setChunkOverlapPercent(event.target.value)} required />
+                </label>
+                <label className="block text-sm font-medium text-ink">
+                  Minimum chunk (tokens)
+                  <Input type="number" min={20} max={400} value={minimumChunkTokens} onChange={(event) => setMinimumChunkTokens(event.target.value)} required />
+                </label>
+                <p className="text-xs text-ink-muted">Effective overlap: {effectiveOverlapTokens} tokens.</p>
+                <Button type="submit" size="small" disabled={working !== null}>
+                  {working === "ingestion-settings" ? "Saving…" : "Save ingestion settings"}
+                </Button>
+              </form>
+            ) : null}
           </div>
         </CardContent>
       </Card>
@@ -316,7 +447,7 @@ export function KnowledgeBaseWorkspace() {
         <div className="space-y-6">
           <Card>
             <CardHeader>
-              <p className="text-sm font-semibold text-teal">Upload</p>
+              <p className="cura-eyebrow">Upload</p>
               <h2 className="text-lg font-bold">Add a source document</h2>
             </CardHeader>
             <CardContent>
@@ -352,7 +483,7 @@ export function KnowledgeBaseWorkspace() {
 
           <Card>
             <CardHeader>
-              <p className="text-sm font-semibold text-teal">Retrieval test</p>
+              <p className="cura-eyebrow">Retrieval test</p>
               <h2 className="text-lg font-bold">Inspect ranked evidence</h2>
             </CardHeader>
             <CardContent>
@@ -372,20 +503,20 @@ export function KnowledgeBaseWorkspace() {
             <CardHeader>
               <div className="flex flex-wrap items-center justify-between gap-3">
                 <div>
-                  <p className="text-sm font-semibold text-teal">Documents</p>
+                  <p className="cura-eyebrow">Documents</p>
                   <h2 className="text-lg font-bold">Ingestion status</h2>
                 </div>
                 {hasActiveIngestion ? <StatusBadge tone="warning">Polling active jobs</StatusBadge> : null}
               </div>
             </CardHeader>
             <CardContent className="overflow-x-auto">
-              {loading ? <p className="text-sm text-slate-600">Loading documents…</p> : null}
+              {loading ? <p className="text-sm text-ink-muted">Loading documents…</p> : null}
               {!loading && scopedDocuments.length === 0 ? (
-                <p className="text-sm leading-6 text-slate-600">No documents have been uploaded yet.</p>
+                <p className="text-sm leading-6 text-ink-muted">No documents have been uploaded yet.</p>
               ) : null}
               {scopedDocuments.length > 0 ? (
                 <table className="min-w-full text-left text-sm">
-                  <thead className="border-b border-slate-200 text-xs uppercase tracking-wide text-slate-500">
+                  <thead className="border-b border-line/20 text-xs uppercase tracking-wide text-ink-soft">
                     <tr>
                       <th className="px-2 py-3 font-semibold">Document</th>
                       <th className="px-2 py-3 font-semibold">Status</th>
@@ -399,27 +530,27 @@ export function KnowledgeBaseWorkspace() {
                       <tr
                         key={document.id}
                         className={cn(
-                          "border-b border-slate-100 align-top",
+                          "border-b border-line/10 align-top",
                           selectedDocument?.id === document.id ? "bg-teal/5" : ""
                         )}
                       >
                         <td className="px-2 py-3">
                           <button type="button" onClick={() => void selectDocument(document)} className="text-left focus:outline-none focus:ring-2 focus:ring-teal">
                             <p className="font-semibold text-ink">{document.title}</p>
-                            <p className="mt-1 text-xs text-slate-500">{document.filename} · version {document.version}</p>
-                            <p className="mt-1 text-xs text-slate-500">Checksum {document.checksum.slice(0, 12)}…</p>
+                            <p className="mt-1 text-xs text-ink-soft">{document.filename} · version {document.version}</p>
+                            <p className="mt-1 text-xs text-ink-soft">Checksum {document.checksum.slice(0, 12)}…</p>
                           </button>
                         </td>
                         <td className="px-2 py-3">
                           <StatusBadge tone={statusTone(document.status)}>{document.status}</StatusBadge>
-                          {document.failure_reason ? <p className="mt-2 max-w-48 text-xs leading-5 text-red-700">{document.failure_reason}</p> : null}
+                          {document.failure_reason ? <p className="mt-2 max-w-48 text-xs leading-5 text-[rgb(var(--danger-fg))]">{document.failure_reason}</p> : null}
                         </td>
-                        <td className="px-2 py-3 text-xs leading-5 text-slate-600">
+                        <td className="px-2 py-3 text-xs leading-5 text-ink-muted">
                           <p>{document.page_count ?? "—"} pages · {document.chunk_count ?? "—"} chunks</p>
                           <p>{document.parser_name ?? "Parser pending"}</p>
                           <p>Index {document.embedding_index_version ?? "—"}</p>
                         </td>
-                        <td className="px-2 py-3 text-xs text-slate-600">{formatDateTime(document.indexed_at)}</td>
+                        <td className="px-2 py-3 text-xs text-ink-muted">{formatDateTime(document.indexed_at)}</td>
                         <td className="px-2 py-3">
                           <div className="flex flex-wrap gap-2">
                             <Button type="button" size="small" variant="secondary" onClick={() => void updateDocument(document, "reindex")} disabled={working !== null || document.status === "disabled"}>
@@ -447,29 +578,29 @@ export function KnowledgeBaseWorkspace() {
           {selectedDocument ? (
             <Card>
               <CardHeader>
-                <p className="text-sm font-semibold text-teal">Document detail</p>
+                <p className="cura-eyebrow">Document detail</p>
                 <h2 className="text-lg font-bold">{selectedDocument.title}</h2>
               </CardHeader>
               <CardContent className="space-y-5">
-                {!preview ? <p className="text-sm text-slate-600">Loading extracted text and chunk previews…</p> : null}
+                {!preview ? <p className="text-sm text-ink-muted">Loading extracted text and chunk previews…</p> : null}
                 {preview ? (
                   <>
                     <details>
                       <summary className="cursor-pointer text-sm font-semibold text-ink">Extracted text preview</summary>
-                      <pre className="mt-3 max-h-72 overflow-auto whitespace-pre-wrap rounded-lg bg-mist p-4 text-xs leading-5 text-slate-700">{preview.extracted_text || "No extracted text is available yet."}</pre>
+                      <pre className="mt-3 max-h-72 overflow-auto whitespace-pre-wrap rounded-lg bg-mist p-4 text-xs leading-5 text-ink-muted">{preview.extracted_text || "No extracted text is available yet."}</pre>
                     </details>
                     <section>
                       <h3 className="text-sm font-semibold text-ink">Chunk previews</h3>
                       <div className="mt-3 space-y-3">
                         {preview.chunks.map((chunk) => (
-                          <article key={chunk.id} className="rounded-lg border border-slate-200 p-3 text-sm">
+                          <article key={chunk.id} className="rounded-lg border border-line/20 p-3 text-sm">
                             <p className="font-semibold text-ink">
                               Chunk {chunk.chunk_index}
                               {chunk.page_number ? ` · page ${chunk.page_number}` : ""}
                               {chunk.section_title ? ` · ${chunk.section_title}` : ""}
                             </p>
-                            <p className="mt-1 text-xs text-slate-500">{chunk.token_count} tokens</p>
-                            <p className="mt-2 whitespace-pre-wrap leading-6 text-slate-700">{chunk.content}</p>
+                            <p className="mt-1 text-xs text-ink-soft">{chunk.token_count} tokens</p>
+                            <p className="mt-2 whitespace-pre-wrap leading-6 text-ink-muted">{chunk.content}</p>
                           </article>
                         ))}
                       </div>
@@ -483,25 +614,25 @@ export function KnowledgeBaseWorkspace() {
           {results ? (
             <Card>
               <CardHeader>
-                <p className="text-sm font-semibold text-teal">Retrieval results</p>
+                <p className="cura-eyebrow">Retrieval results</p>
                 <h2 className="text-lg font-bold">Ranked chunks {results.index_version ? `for index ${results.index_version}` : ""}</h2>
               </CardHeader>
               <CardContent className="space-y-3">
-                {results.items.length === 0 ? <p className="text-sm text-slate-600">No matching chunks were found.</p> : null}
+                {results.items.length === 0 ? <p className="text-sm text-ink-muted">No matching chunks were found.</p> : null}
                 {results.items.map((result) => (
-                  <article key={result.chunk_id} className="rounded-lg border border-slate-200 p-4 text-sm">
+                  <article key={result.chunk_id} className="rounded-lg border border-line/20 p-4 text-sm">
                     <div className="flex flex-wrap items-center justify-between gap-3">
                       <p className="font-semibold text-ink">#{result.rank} {result.document_title}</p>
-                      <p className="text-xs text-slate-500">
+                      <p className="text-xs text-ink-soft">
                         Dense {result.dense_rank ?? "—"} · Lexical {result.lexical_rank ?? "—"} · Rerank {result.reranker_rank ?? "—"}
                       </p>
                     </div>
-                    <p className="mt-1 text-xs text-slate-500">
+                    <p className="mt-1 text-xs text-ink-soft">
                       Version {result.document_version}
                       {result.page_number ? ` · page ${result.page_number}` : ""}
                       {result.section_title ? ` · ${result.section_title}` : ""}
                     </p>
-                    <p className="mt-2 leading-6 text-slate-700">{result.excerpt}</p>
+                    <p className="mt-2 leading-6 text-ink-muted">{result.excerpt}</p>
                   </article>
                 ))}
               </CardContent>

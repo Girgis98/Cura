@@ -6,19 +6,14 @@ export function Card({
   className,
   ...props
 }: React.HTMLAttributes<HTMLDivElement>) {
-  return (
-    <div
-      className={cn("rounded-xl border border-slate-200 bg-white shadow-sm", className)}
-      {...props}
-    />
-  );
+  return <div className={cn("cura-panel", className)} {...props} />;
 }
 
 export function CardHeader({
   className,
   ...props
 }: React.HTMLAttributes<HTMLDivElement>) {
-  return <div className={cn("space-y-1 p-6 pb-0", className)} {...props} />;
+  return <div className={cn("space-y-1.5 p-6 pb-0", className)} {...props} />;
 }
 
 export function CardContent({
@@ -27,4 +22,3 @@ export function CardContent({
 }: React.HTMLAttributes<HTMLDivElement>) {
   return <div className={cn("p-6", className)} {...props} />;
 }
-

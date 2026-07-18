@@ -17,6 +17,7 @@ import {
 } from "lucide-react";
 
 import { useAuth } from "@/components/auth-provider";
+import { ThemeToggle } from "@/components/theme-toggle";
 import { Button } from "@/components/ui/button";
 import type { UserRole } from "@/lib/types";
 import { cn } from "@/lib/utils";
@@ -77,13 +78,20 @@ function NavigationLinks({
             aria-current={isCurrent ? "page" : undefined}
             onClick={onNavigate}
             className={cn(
-              "flex items-center gap-2 rounded-md px-3 py-2 text-sm font-medium",
+              "group flex items-center gap-2.5 rounded-xl px-3 py-2.5 text-sm font-medium transition",
               isCurrent
-                ? "bg-teal text-white"
-                : "text-slate-700 hover:bg-mist hover:text-ink"
+                ? "bg-teal text-white shadow-soft"
+                : "text-ink-muted hover:bg-teal-soft/70 hover:text-ink"
             )}
           >
-            <Icon className="h-4 w-4 shrink-0" aria-hidden="true" />
+            <span
+              className={cn(
+                "flex h-7 w-7 items-center justify-center rounded-lg transition",
+                isCurrent ? "bg-surface/15" : "bg-mist-deep/70 group-hover:bg-surface/90"
+              )}
+            >
+              <Icon className="h-3.5 w-3.5 shrink-0" aria-hidden="true" />
+            </span>
             {item.label}
           </Link>
         );
@@ -115,15 +123,17 @@ export function AppShell({ children }: { children: React.ReactNode }) {
   }
 
   const accountBlock = (
-    <div className="mt-6 border-t border-slate-100 pt-4">
+    <div className="mt-auto border-t border-line/15 pt-4">
       {session ? (
-        <>
-          <p className="px-3 text-xs font-medium text-ink">{session.user.display_name}</p>
-          <p className="px-3 pt-1 text-xs capitalize text-slate-500">{session.user.role}</p>
-          <Button variant="ghost" size="small" className="mt-2" onClick={logout}>
+        <div className="rounded-xl bg-mist/80 px-3 py-3">
+          <p className="text-sm font-semibold text-ink">{session.user.display_name}</p>
+          <p className="pt-0.5 text-xs capitalize tracking-wide text-ink-muted">
+            {session.user.role.replaceAll("_", " ")}
+          </p>
+          <Button variant="ghost" size="small" className="mt-2 -ml-1" onClick={logout}>
             Sign out
           </Button>
-        </>
+        </div>
       ) : (
         <Button asChild variant="secondary" size="small">
           <Link href="/login">Sign in</Link>
@@ -133,9 +143,9 @@ export function AppShell({ children }: { children: React.ReactNode }) {
   );
 
   return (
-    <div className="min-h-screen bg-mist text-ink">
-      <header className="border-b border-slate-200 bg-white">
-        <div className="mx-auto flex max-w-7xl items-center justify-between gap-4 px-4 py-3 sm:px-6">
+    <div className="min-h-screen text-ink">
+      <header className="sticky top-0 z-30 border-b border-line/15 bg-surface/75 backdrop-blur-xl">
+        <div className="mx-auto flex max-w-7xl items-center justify-between gap-4 px-4 py-3.5 sm:px-6">
           <div className="flex items-center gap-2">
             <Button
               type="button"
@@ -153,21 +163,26 @@ export function AppShell({ children }: { children: React.ReactNode }) {
               )}
               <span className="sr-only">{mobileOpen ? "Close menu" : "Open menu"}</span>
             </Button>
-            <Link href="/" className="flex items-center gap-2 font-bold tracking-tight">
-              <Activity className="h-5 w-5 text-teal" aria-hidden="true" />
-              Cura
+            <Link href="/" className="flex items-center gap-2.5">
+              <span className="flex h-9 w-9 items-center justify-center rounded-xl bg-teal text-white shadow-soft">
+                <Activity className="h-4 w-4" aria-hidden="true" />
+              </span>
+              <span className="font-display text-xl font-semibold tracking-tight">Cura</span>
             </Link>
           </div>
-          <div className="flex items-center gap-3 text-xs text-slate-600">
-            <ShieldCheck className="h-4 w-4 text-teal" aria-hidden="true" />
-            <span className="hidden sm:inline">Synthetic-data foundation</span>
+          <div className="flex items-center gap-2">
+            <div className="hidden items-center gap-2 rounded-full border border-line/15 bg-surface/70 px-3 py-1.5 text-xs text-ink-muted sm:flex">
+              <ShieldCheck className="h-3.5 w-3.5 text-teal" aria-hidden="true" />
+              <span>Synthetic-data foundation</span>
+            </div>
+            <ThemeToggle />
           </div>
         </div>
       </header>
 
       {mobileOpen ? (
         <div
-          className="fixed inset-0 z-40 bg-ink/30 md:hidden"
+          className="fixed inset-0 z-40 bg-ink/35 backdrop-blur-sm md:hidden dark:bg-black/50"
           aria-hidden="true"
           onClick={() => setMobileOpen(false)}
         />
@@ -176,25 +191,24 @@ export function AppShell({ children }: { children: React.ReactNode }) {
       <div
         id="mobile-nav"
         className={cn(
-          "fixed inset-y-0 left-0 z-50 w-72 max-w-[85vw] border-r border-slate-200 bg-white p-4 shadow-lg transition-transform md:hidden",
+          "fixed inset-y-0 left-0 z-50 flex w-72 max-w-[85vw] flex-col border-r border-line/15 bg-surface/95 p-4 shadow-panel backdrop-blur-xl transition-transform md:hidden",
           mobileOpen ? "translate-x-0" : "-translate-x-full"
         )}
       >
-        <p className="mb-3 px-3 text-xs font-semibold uppercase tracking-wide text-slate-500">
-          Menu
-        </p>
+        <p className="cura-eyebrow mb-3 px-1">Menu</p>
         <NavigationLinks
           items={visibleNavigation}
           activeHref={activeNavigationHref}
           onNavigate={() => setMobileOpen(false)}
         />
-        {accountBlock}
+        <div className="mt-6 flex flex-1 flex-col">{accountBlock}</div>
       </div>
 
-      <div className="mx-auto grid max-w-7xl gap-6 px-4 py-6 sm:px-6 md:grid-cols-[14rem_1fr] md:py-8">
-        <aside className="hidden rounded-xl border border-slate-200 bg-white p-3 md:block">
+      <div className="mx-auto grid max-w-7xl gap-6 px-4 py-6 sm:px-6 md:grid-cols-[15rem_1fr] md:py-8">
+        <aside className="cura-panel hidden p-3 md:flex md:min-h-[calc(100vh-7.5rem)] md:flex-col">
+          <p className="cura-eyebrow mb-3 px-2">Workspace</p>
           <NavigationLinks items={visibleNavigation} activeHref={activeNavigationHref} />
-          {accountBlock}
+          <div className="mt-6 flex flex-1 flex-col">{accountBlock}</div>
         </aside>
         <main className="min-w-0">{children}</main>
       </div>

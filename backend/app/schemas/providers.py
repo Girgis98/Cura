@@ -127,6 +127,17 @@ class ProviderModelsResponse(BaseModel):
     items: list[ProviderModelPublic]
 
 
+class OllamaModelPullRequest(BaseModel):
+    model_id: Annotated[
+        str,
+        Field(
+            min_length=1,
+            max_length=255,
+            pattern=r"^[A-Za-z0-9][A-Za-z0-9._:/-]*$",
+        ),
+    ]
+
+
 class ModelValidationResponse(BaseModel):
     model: ProviderModelPublic
 

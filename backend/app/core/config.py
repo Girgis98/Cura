@@ -8,6 +8,8 @@ from urllib.parse import urlparse
 from pydantic import Field, PrivateAttr, SecretStr, model_validator
 from pydantic_settings import BaseSettings, SettingsConfigDict
 
+_LOCAL_RUNTIME_PROVIDER_TYPES = frozenset({"ollama", "hugging_face_local", "infinity", "vllm"})
+
 
 class Settings(BaseSettings):
     """Runtime configuration with development-safe and production-strict defaults."""
@@ -34,6 +36,10 @@ class Settings(BaseSettings):
     document_storage_path: str = "/data/documents"
     credential_encryption_key: SecretStr | None = None
     provider_internal_hosts: str = "ollama,vllm-chat,vllm-embeddings,vllm-reranker,infinity"
+    # Deployment operators explicitly opt in to local runtimes. This is kept
+    # separate from Docker Compose profiles because native Hugging Face runs
+    # inside the application image rather than in a separate container.
+    local_runtime_allowlist: str = ""
     local_embedding_model: str = "Alibaba-NLP/gte-Qwen2-1.5B-instruct"
     local_embedding_max_input_tokens: int = Field(default=8_192, ge=256, le=32_768)
     pending_review_retention_days: int = Field(default=30, ge=0, le=3_650)
@@ -54,6 +60,11 @@ class Settings(BaseSettings):
 
     @model_validator(mode="after")
     def validate_security_sensitive_settings(self) -> Settings:
+        unsupported_local_runtimes = (
+            self.parsed_local_runtime_allowlist - _LOCAL_RUNTIME_PROVIDER_TYPES
+        )
+        if unsupported_local_runtimes:
+            raise ValueError("CURA_LOCAL_RUNTIME_ALLOWLIST contains an unsupported local runtime")
         configured_secret = self.jwt_secret_key.get_secret_value() if self.jwt_secret_key else ""
         if configured_secret and len(configured_secret) < 32:
             raise ValueError("CURA_JWT_SECRET_KEY must contain at least 32 characters")
@@ -120,6 +131,14 @@ class Settings(BaseSettings):
     def parsed_provider_internal_hosts(self) -> frozenset[str]:
         return frozenset(
             host.strip().lower() for host in self.provider_internal_hosts.split(",") if host.strip()
+        )
+
+    @property
+    def parsed_local_runtime_allowlist(self) -> frozenset[str]:
+        return frozenset(
+            runtime.strip().lower()
+            for runtime in self.local_runtime_allowlist.split(",")
+            if runtime.strip()
         )
 
     @property

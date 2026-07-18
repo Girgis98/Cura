@@ -1,7 +1,16 @@
 from __future__ import annotations
 
+from typing import cast
+
 import pytest
-from app.providers.service import ProviderConfigurationError, normalize_connection_settings
+from app.api.v1.providers import provider_catalog
+from app.core.config import Settings
+from app.providers.registry import DEFAULT_PROVIDER_REGISTRY
+from app.providers.service import (
+    ProviderConfigurationError,
+    assert_local_provider_enabled,
+    normalize_connection_settings,
+)
 
 
 def test_catalog_connection_settings_persist_non_secret_provider_fields() -> None:
@@ -47,3 +56,28 @@ def test_connection_settings_reject_secrets_unknown_fields_and_header_injection(
 ) -> None:
     with pytest.raises(ProviderConfigurationError):
         normalize_connection_settings("openrouter", values)
+
+
+def test_disabled_local_runtime_cannot_be_configured() -> None:
+    settings = Settings(local_runtime_allowlist="ollama")
+
+    assert_local_provider_enabled(DEFAULT_PROVIDER_REGISTRY.get("ollama"), settings=settings)
+
+    with pytest.raises(ProviderConfigurationError, match="disabled for this deployment"):
+        assert_local_provider_enabled(DEFAULT_PROVIDER_REGISTRY.get("infinity"), settings=settings)
+
+
+def test_provider_catalog_hides_local_runtimes_disabled_by_deployment(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    monkeypatch.setattr(
+        "app.api.v1.providers.get_settings", lambda: Settings(local_runtime_allowlist="ollama")
+    )
+
+    catalog = provider_catalog(cast(object, None))
+    provider_types = {item.provider_type for item in catalog.items}
+
+    assert "ollama" in provider_types
+    assert "infinity" not in provider_types
+    assert "vllm" not in provider_types
+    assert "hugging_face_local" not in provider_types

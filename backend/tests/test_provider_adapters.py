@@ -1,10 +1,15 @@
 from __future__ import annotations
 
 import ipaddress
+import json
 
 import pytest
 import respx
-from app.providers.adapters import NativeHuggingFaceEmbeddingAdapter, OpenAICompatibleAdapter
+from app.providers.adapters import (
+    NativeHuggingFaceEmbeddingAdapter,
+    OllamaAdapter,
+    OpenAICompatibleAdapter,
+)
 from app.providers.base import (
     ChatMessage,
     ChatMessageRole,
@@ -185,3 +190,22 @@ async def test_native_hugging_face_adapter_advertises_the_configured_gte_model_w
     assert models[0].capabilities.embeddings is True
     assert models[0].capabilities.embedding_dimensions == 1_536
     assert models[0].capabilities.context_window == 32_000
+
+
+@pytest.mark.asyncio()
+@respx.mock
+async def test_ollama_pull_requests_an_explicit_model_without_docker_access(
+    validated_endpoint: None,
+) -> None:
+    route = respx.post("https://provider.test/v1/api/pull").mock(
+        return_value=Response(200, json={"status": "success"})
+    )
+    adapter = OllamaAdapter(base_url="https://provider.test/v1")
+
+    await adapter.pull_model("nomic-embed-text")
+
+    assert route.called
+    assert json.loads(route.calls[0].request.content) == {
+        "name": "nomic-embed-text",
+        "stream": False,
+    }

@@ -246,6 +246,24 @@ def _descriptor(provider_type: str) -> ProviderDescriptor:
         raise ProviderConfigurationError("The provider is not in the trusted catalog") from error
 
 
+def assert_local_provider_enabled(descriptor: ProviderDescriptor, *, settings: Settings) -> None:
+    """Enforce the deployment operator's local-runtime boundary.
+
+    Compose profiles control process startup and this application allowlist
+    controls what an administrator may configure. Keeping both checks avoids
+    turning a stale connection into an unreviewed route to a local service.
+    """
+
+    if (
+        descriptor.is_local
+        and descriptor.provider_type.value not in settings.parsed_local_runtime_allowlist
+    ):
+        raise ProviderConfigurationError(
+            "This local runtime is disabled for this deployment. "
+            "Update CURA_LOCAL_RUNTIME_ALLOWLIST and restart the deployment."
+        )
+
+
 def _resolve_base_url(
     payload: ProviderConnectionInput,
     descriptor: ProviderDescriptor,
@@ -355,6 +373,7 @@ def create_connection(
 ) -> ProviderConnection:
     active_settings = settings or get_settings()
     descriptor = _descriptor(payload.provider_type)
+    assert_local_provider_enabled(descriptor, settings=active_settings)
     tier = _coerce_tier(payload.access_tier, descriptor)
     policy = _coerce_policy(payload.sensitive_data_policy, tier)
     _validate_privacy_choice(
@@ -423,6 +442,7 @@ def adapter_for_connection(
         provider_type = ProviderType(connection.provider_type)
     except ValueError as error:  # pragma: no cover - DB constrained by catalog service
         raise ProviderConfigurationError("The provider type is unsupported") from error
+    assert_local_provider_enabled(_descriptor(provider_type.value), settings=active_settings)
     if provider_type is ProviderType.HUGGING_FACE_LOCAL:
         connection_settings = connection.connection_settings_json or {}
         device = connection_settings.get("device")
@@ -523,6 +543,28 @@ async def discover_models(
     return records
 
 
+async def pull_ollama_model(
+    session: Session,
+    *,
+    connection: ProviderConnection,
+    model_id: str,
+    settings: Settings | None = None,
+) -> list[ProviderModelRecord]:
+    """Pull an administrator-selected Ollama model into the internal volume.
+
+    This deliberately calls the already-running internal Ollama API. It never
+    gets Docker-socket access and cannot start arbitrary host containers.
+    """
+
+    if connection.provider_type != ProviderType.OLLAMA.value:
+        raise ProviderConfigurationError("Only an Ollama connection can pull local models")
+    adapter = adapter_for_connection(connection, settings=settings)
+    if not isinstance(adapter, OllamaAdapter):  # defensive guard for future adapters
+        raise ProviderConfigurationError("The selected connection cannot pull local models")
+    await adapter.pull_model(model_id)
+    return await discover_models(session, connection=connection, settings=settings)
+
+
 async def validate_model(
     session: Session,
     *,
@@ -587,6 +629,7 @@ def create_model_profile(
     if connection is None:
         raise ProviderConfigurationError("Provider connection not found")
     descriptor = _descriptor(connection.provider_type)
+    assert_local_provider_enabled(descriptor, settings=get_settings())
     try:
         role = ModelProfileRole(payload.role)
         provider_role = ProviderRole(payload.role)
@@ -635,6 +678,7 @@ def _connection_for_profile(
     connection = session.get(ProviderConnection, profile.provider_connection_id)
     if connection is None or connection.status != ProviderConnectionStatus.VALID:
         raise ProviderConfigurationError("A selected provider connection is unavailable")
+    assert_local_provider_enabled(_descriptor(connection.provider_type), settings=get_settings())
     return connection
 
 

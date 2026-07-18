@@ -3,11 +3,11 @@ import { cn } from "@/lib/utils";
 type StatusTone = "neutral" | "positive" | "warning" | "danger" | "info";
 
 const toneClasses: Record<StatusTone, string> = {
-  neutral: "bg-slate-100 text-slate-700",
-  positive: "bg-emerald-50 text-emerald-800",
-  warning: "bg-amber-50 text-amber-800",
-  danger: "bg-red-50 text-red-800",
-  info: "bg-teal/10 text-teal"
+  neutral: "border-line/20 bg-surface text-ink-muted",
+  positive: "border-teal/25 bg-teal-soft text-teal-deep dark:text-teal-bright",
+  warning: "cura-alert-warning border",
+  danger: "cura-alert-danger border",
+  info: "border-teal/20 bg-surface text-teal"
 };
 
 export function StatusBadge({
@@ -22,7 +22,7 @@ export function StatusBadge({
   return (
     <span
       className={cn(
-        "inline-flex items-center rounded-full px-2.5 py-1 text-xs font-semibold capitalize",
+        "inline-flex items-center rounded-lg border px-2.5 py-1 text-[0.7rem] font-semibold tracking-wide",
         toneClasses[tone],
         className
       )}

@@ -146,43 +146,43 @@ export function ReviewQueue() {
     <div className="space-y-6">
       <section className="flex flex-wrap items-end justify-between gap-3">
         <div>
-          <p className="text-sm font-semibold text-teal">Moderation</p>
-          <h1 className="mt-1 text-2xl font-bold text-ink">Knowledge-base review queue</h1>
-          <p className="mt-2 text-sm text-slate-700">Reviewers validate pending files before approval can create an indexable space.</p>
+          <p className="cura-eyebrow">Moderation</p>
+          <h1 className="cura-title mt-2">Knowledge-base review queue</h1>
+          <p className="cura-lede mt-3">Reviewers validate pending files before approval can create an indexable space.</p>
         </div>
         <Button variant="secondary" onClick={() => void loadQueue()} disabled={working !== null}>
           <RefreshCw className="mr-2 h-4 w-4" aria-hidden="true" /> Refresh queue
         </Button>
       </section>
-      {error ? <p role="alert" className="rounded-lg bg-red-50 p-4 text-sm text-red-800">{error}</p> : null}
+      {error ? <p role="alert" className="cura-alert-danger p-4 text-sm">{error}</p> : null}
       <div className="grid gap-6 xl:grid-cols-[20rem_minmax(0,1fr)]">
         <Card>
           <CardHeader><h2 className="text-lg font-bold">Submissions</h2></CardHeader>
           <CardContent className="space-y-2">
             {requests.map((request) => (
-              <button key={request.id} type="button" onClick={() => void openRequest(request)} className="w-full rounded-lg border border-slate-200 p-3 text-left hover:bg-mist">
+              <button key={request.id} type="button" onClick={() => void openRequest(request)} className="w-full rounded-lg border border-line/20 p-3 text-left hover:bg-mist">
                 <div className="flex items-center justify-between gap-2"><span className="font-semibold">{request.name}</span><StatusBadge tone={tone(request.state)}>{request.state.replaceAll("_", " ")}</StatusBadge></div>
-                <p className="mt-1 text-xs text-slate-500">Updated {formatDateTime(request.updated_at)}</p>
+                <p className="mt-1 text-xs text-ink-soft">Updated {formatDateTime(request.updated_at)}</p>
               </button>
             ))}
-            {requests.length === 0 ? <p className="text-sm text-slate-600">No active submissions.</p> : null}
+            {requests.length === 0 ? <p className="text-sm text-ink-muted">No active submissions.</p> : null}
           </CardContent>
         </Card>
         <Card>
           <CardHeader><h2 className="text-lg font-bold">{selected ? selected.name : "Select a submission"}</h2></CardHeader>
           <CardContent className="space-y-5">
             {selected ? <>
-              <p className="text-sm leading-6 text-slate-700">{selected.description || "No description provided."}</p>
+              <p className="text-sm leading-6 text-ink-muted">{selected.description || "No description provided."}</p>
               <section>
                 <h3 className="text-sm font-semibold">Pending files</h3>
                 <div className="mt-2 space-y-2">
                   {selected.documents.map((document) => (
-                    <div key={document.id} className="rounded-md border border-slate-200 p-3 text-sm">
+                    <div key={document.id} className="rounded-md border border-line/20 p-3 text-sm">
                       <p className="font-medium">{document.title}</p>
-                      <p className="text-xs text-slate-600">
+                      <p className="text-xs text-ink-muted">
                         {document.filename} · {document.mime_type} · risk score {document.injection_risk_score}
                       </p>
-                      {document.failure_reason ? <p className="mt-1 text-xs text-red-700">{document.failure_reason}</p> : null}
+                      {document.failure_reason ? <p className="mt-1 text-xs text-[rgb(var(--danger-fg))]">{document.failure_reason}</p> : null}
                       <Button
                         className="mt-2"
                         size="small"
@@ -197,14 +197,14 @@ export function ReviewQueue() {
                   ))}
                 </div>
                 {preview ? (
-                  <details className="mt-3 rounded-md border border-slate-200 bg-mist p-3" open>
+                  <details className="mt-3 rounded-md border border-line/20 bg-mist p-3" open>
                     <summary className="cursor-pointer text-sm font-semibold">
                       {preview.document.filename} · {preview.page_count} page{preview.page_count === 1 ? "" : "s"}
                     </summary>
-                    <p className="mt-2 text-xs text-slate-600">
+                    <p className="mt-2 text-xs text-ink-muted">
                       {preview.parser_name}{preview.parser_version ? ` ${preview.parser_version}` : ""} · first 20,000 characters
                     </p>
-                    <pre className="mt-3 max-h-80 overflow-auto whitespace-pre-wrap rounded bg-white p-3 text-xs leading-5 text-slate-800">
+                    <pre className="mt-3 max-h-80 overflow-auto whitespace-pre-wrap rounded bg-surface p-3 text-xs leading-5 text-ink">
                       {preview.extracted_text || "The parser did not extract readable text."}
                     </pre>
                   </details>
@@ -213,16 +213,16 @@ export function ReviewQueue() {
               <section>
                 <h3 className="text-sm font-semibold">Automated validation</h3>
                 {Object.keys(selected.validation).length === 0 ? (
-                  <p className="mt-2 text-sm text-slate-600">No validation results yet.</p>
+                  <p className="mt-2 text-sm text-ink-muted">No validation results yet.</p>
                 ) : (
-                  <ul className="mt-2 divide-y divide-slate-100 rounded-md border border-slate-200">
+                  <ul className="mt-2 divide-y divide-line/10 rounded-md border border-line/20">
                     {Object.entries(selected.validation).map(([key, value]) => (
                       <li
                         key={key}
                         className="flex flex-wrap items-baseline justify-between gap-2 px-3 py-2 text-sm"
                       >
                         <span className="font-medium text-ink">{formatValidationLabel(key)}</span>
-                        <span className="text-slate-700">{formatValidationValue(value)}</span>
+                        <span className="text-ink-muted">{formatValidationValue(value)}</span>
                       </li>
                     ))}
                   </ul>
@@ -231,10 +231,10 @@ export function ReviewQueue() {
               {selected.state === "submitted" ? <Button onClick={() => void startReview()} disabled={working !== null}><FileSearch className="mr-2 h-4 w-4" aria-hidden="true" />{working === "start" ? "Checking files…" : "Start review and validate files"}</Button> : null}
               {selected.state === "under_review" ? <>
                 <Button onClick={() => void decide("approve")} disabled={working !== null}><Check className="mr-2 h-4 w-4" aria-hidden="true" />{working === "approve" ? "Approving…" : "Approve and queue indexing"}</Button>
-                <form className="space-y-3 rounded-lg border border-slate-200 p-4" onSubmit={(event) => void decide("request-changes", event)}><label className="block text-sm font-semibold">Feedback or rejection reason</label><Textarea value={reason} onChange={(event) => setReason(event.target.value)} required maxLength={2000} /><div className="flex gap-2"><Button type="submit" variant="secondary" disabled={working !== null || !reason.trim()}>Request changes</Button><Button type="button" variant="ghost" onClick={() => void decide("reject")} disabled={working !== null || !reason.trim()}><X className="mr-1 h-3.5 w-3.5" aria-hidden="true" />Reject</Button></div></form>
+                <form className="space-y-3 rounded-lg border border-line/20 p-4" onSubmit={(event) => void decide("request-changes", event)}><label className="block text-sm font-semibold">Feedback or rejection reason</label><Textarea value={reason} onChange={(event) => setReason(event.target.value)} required maxLength={2000} /><div className="flex gap-2"><Button type="submit" variant="secondary" disabled={working !== null || !reason.trim()}>Request changes</Button><Button type="button" variant="ghost" onClick={() => void decide("reject")} disabled={working !== null || !reason.trim()}><X className="mr-1 h-3.5 w-3.5" aria-hidden="true" />Reject</Button></div></form>
               </> : null}
-              <section><h3 className="text-sm font-semibold">Review history</h3><ol className="mt-2 space-y-2">{selected.events.map((item) => <li key={item.id} className="text-xs text-slate-600"><span className="font-medium">{item.actor_type}</span> → {item.new_state.replaceAll("_", " ")} · {formatDateTime(item.created_at)}{item.reason ? ` · ${item.reason}` : ""}</li>)}</ol></section>
-            </> : <p className="text-sm text-slate-600">Choose a submission to inspect its metadata, validation results, and state history.</p>}
+              <section><h3 className="text-sm font-semibold">Review history</h3><ol className="mt-2 space-y-2">{selected.events.map((item) => <li key={item.id} className="text-xs text-ink-muted"><span className="font-medium">{item.actor_type}</span> → {item.new_state.replaceAll("_", " ")} · {formatDateTime(item.created_at)}{item.reason ? ` · ${item.reason}` : ""}</li>)}</ol></section>
+            </> : <p className="text-sm text-ink-muted">Choose a submission to inspect its metadata, validation results, and state history.</p>}
           </CardContent>
         </Card>
       </div>

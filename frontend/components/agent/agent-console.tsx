@@ -28,18 +28,18 @@ function mergeMessages(messages: ConversationMessage[], incoming: ConversationMe
 
 function messageStyle(message: ConversationMessage): string {
   if (message.visibility === "internal") {
-    return "border-violet-200 bg-violet-50";
+    return "cura-alert-warning border";
   }
   if (message.sender_type === "patient") {
-    return "border-teal-100 bg-teal-50";
+    return "border-teal/20 bg-teal-soft/80";
   }
   if (message.sender_type === "agent") {
-    return "border-indigo-100 bg-indigo-50";
+    return "border-teal/25 bg-surface";
   }
   if (message.sender_type === "system") {
-    return "border-amber-100 bg-amber-50";
+    return "border-line/15 bg-mist/90";
   }
-  return "border-slate-200 bg-white";
+  return "border-line/15 bg-surface/90";
 }
 
 function senderLabel(message: ConversationMessage): string {
@@ -215,15 +215,15 @@ export function AgentConsole() {
   return (
     <div className="space-y-5">
       <div>
-        <p className="text-sm font-semibold text-teal">Human representative workspace</p>
-        <h1 className="mt-1 text-2xl font-bold text-ink">Escalation console</h1>
-        <p className="mt-2 text-sm leading-6 text-slate-700">
+        <p className="cura-eyebrow">Human representative workspace</p>
+        <h1 className="cura-title mt-2">Escalation console</h1>
+        <p className="cura-lede mt-3">
           Claiming is server-controlled and atomic. Cura cannot reply while a representative owns a conversation.
         </p>
       </div>
 
       {error ? (
-        <p role="alert" className="rounded-lg bg-red-50 p-4 text-sm text-red-800">
+        <p role="alert" className="cura-alert-danger p-4 text-sm">
           {error}
         </p>
       ) : null}
@@ -231,13 +231,13 @@ export function AgentConsole() {
       <div className="grid gap-5 xl:grid-cols-[18rem_minmax(0,1fr)_19rem]">
         <Card className="min-h-80">
           <CardHeader>
-            <p className="text-sm font-semibold text-teal">Queue</p>
+            <p className="cura-eyebrow">Queue</p>
             <h2 className="text-lg font-bold">Awaiting representative</h2>
           </CardHeader>
           <CardContent className="space-y-2">
-            {loading ? <p className="text-sm text-slate-600">Loading queue…</p> : null}
+            {loading ? <p className="text-sm text-ink-muted">Loading queue…</p> : null}
             {!loading && queue.length === 0 ? (
-              <p className="text-sm leading-6 text-slate-600">No conversations are awaiting claim.</p>
+              <p className="text-sm leading-6 text-ink-muted">No conversations are awaiting claim.</p>
             ) : null}
             {queue.map((item) => (
               <button
@@ -248,17 +248,17 @@ export function AgentConsole() {
                   "w-full rounded-lg border p-3 text-left text-sm transition focus:outline-none focus:ring-2 focus:ring-teal",
                   selected?.id === item.conversation.id
                     ? "border-teal bg-teal/5"
-                    : "border-slate-200 hover:border-teal/50"
+                    : "border-line/20 hover:border-teal/50"
                 )}
               >
                 <div className="flex items-start justify-between gap-2">
                   <p className="font-semibold text-ink">{item.user_display_name}</p>
                   <StatusBadge tone="warning">{item.risk_category ?? "handoff"}</StatusBadge>
                 </div>
-                <p className="mt-2 line-clamp-2 text-xs leading-5 text-slate-600">
+                <p className="mt-2 line-clamp-2 text-xs leading-5 text-ink-muted">
                   {item.last_message_preview ?? "No patient message preview available."}
                 </p>
-                <p className="mt-2 text-xs text-slate-500">Waiting since {formatDateTime(item.waiting_since)}</p>
+                <p className="mt-2 text-xs text-ink-soft">Waiting since {formatDateTime(item.waiting_since)}</p>
               </button>
             ))}
           </CardContent>
@@ -268,7 +268,7 @@ export function AgentConsole() {
           <CardHeader>
             <div className="flex flex-wrap items-center justify-between gap-3">
               <div>
-                <p className="text-sm font-semibold text-teal">Transcript</p>
+                <p className="cura-eyebrow">Transcript</p>
                 <h2 className="text-lg font-bold">
                   {selectedQueueItem?.user_display_name ?? selected?.assigned_agent?.display_name ?? "Select a conversation"}
                 </h2>
@@ -278,7 +278,7 @@ export function AgentConsole() {
           </CardHeader>
           <CardContent className="space-y-3">
             {!selected ? (
-              <p className="text-sm leading-6 text-slate-600">Choose an item in the queue to review its full permitted transcript.</p>
+              <p className="text-sm leading-6 text-ink-muted">Choose an item in the queue to review its full permitted transcript.</p>
             ) : null}
             {selected ? (
               <div className="space-y-3">
@@ -286,16 +286,16 @@ export function AgentConsole() {
                   <article key={message.id} className={cn("rounded-lg border p-3 text-sm", messageStyle(message))}>
                     <div className="flex flex-wrap items-center justify-between gap-2">
                       <p className="font-semibold text-ink">{senderLabel(message)}</p>
-                      <time className="text-xs text-slate-500">{formatDateTime(message.created_at)}</time>
+                      <time className="text-xs text-ink-soft">{formatDateTime(message.created_at)}</time>
                     </div>
-                    <p className="mt-2 whitespace-pre-wrap leading-6 text-slate-800">{message.content}</p>
+                    <p className="mt-2 whitespace-pre-wrap leading-6 text-ink">{message.content}</p>
                     {evidenceLabelText(message.evidence_label) ? (
-                      <p className="mt-2 text-xs font-semibold text-slate-600">
+                      <p className="mt-2 text-xs font-semibold text-ink-muted">
                         {evidenceLabelText(message.evidence_label)}
                       </p>
                     ) : null}
                     {message.citations.length > 0 ? (
-                      <details className="mt-2 text-xs text-slate-700">
+                      <details className="mt-2 text-xs text-ink-muted">
                         <summary className="cursor-pointer font-semibold">Sources ({message.citations.length})</summary>
                         <ul className="mt-2 space-y-1">
                           {message.citations.map((citation) => (
@@ -317,7 +317,7 @@ export function AgentConsole() {
         <div className="space-y-5">
           <Card>
             <CardHeader>
-              <p className="text-sm font-semibold text-teal">Ownership</p>
+              <p className="cura-eyebrow">Ownership</p>
               <h2 className="text-lg font-bold">Conversation controls</h2>
             </CardHeader>
             <CardContent className="space-y-3">
@@ -346,7 +346,7 @@ export function AgentConsole() {
                 Close conversation
               </Button>
               {!canReply && selected?.state === "HUMAN_ACTIVE" ? (
-                <p className="flex gap-2 text-xs leading-5 text-slate-600">
+                <p className="flex gap-2 text-xs leading-5 text-ink-muted">
                   <LockKeyhole className="mt-0.5 h-3.5 w-3.5 shrink-0" aria-hidden="true" />
                   Only the assigned representative may send patient-visible replies or transfer ownership.
                 </p>
@@ -356,7 +356,7 @@ export function AgentConsole() {
 
           <Card>
             <CardHeader>
-              <p className="text-sm font-semibold text-teal">Reply</p>
+              <p className="cura-eyebrow">Reply</p>
               <h2 className="text-lg font-bold">Patient-visible message</h2>
             </CardHeader>
             <CardContent>
@@ -375,7 +375,7 @@ export function AgentConsole() {
 
           <Card>
             <CardHeader>
-              <p className="text-sm font-semibold text-teal">Internal note</p>
+              <p className="cura-eyebrow">Internal note</p>
               <h2 className="text-lg font-bold">Not visible to patient</h2>
             </CardHeader>
             <CardContent>

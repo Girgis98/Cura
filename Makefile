@@ -1,10 +1,16 @@
 .PHONY: \
-	up up-detached down reset-data logs ps \
+	deploy up up-detached down reset-data logs ps \
 	backend-sync backend-check backend-test backend-integration \
 	frontend-install frontend-check frontend-e2e \
 	evaluation compose-check observability-up observability-down
 
 OBSERVABILITY_COMPOSE = docker compose -f compose.yaml -f infra/docker-compose.observability.yml --profile observability
+
+# The deployment entrypoint. Docker Compose consumes COMPOSE_PROFILES and all
+# model/runtime settings from .env, then converges the stack to that state.
+deploy:
+	@test -f .env || { echo "Missing .env; copy .env.example and configure deployment settings."; exit 1; }
+	docker compose --env-file .env up --build --detach --remove-orphans
 
 up:
 	docker compose up --build

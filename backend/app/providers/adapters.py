@@ -569,6 +569,37 @@ class OllamaAdapter:
             if isinstance(item, dict) and isinstance(item.get("name"), str)
         ]
 
+    async def pull_model(self, model_id: str) -> None:
+        """Download a model only after an authenticated admin requests it."""
+
+        try:
+            async with httpx.AsyncClient(
+                timeout=max(self.timeout_seconds, 1_800.0),
+                follow_redirects=False,
+                headers=self._headers(),
+            ) as client:
+                response = await client.post(
+                    self._url("api/pull"), json={"name": model_id, "stream": False}
+                )
+                if response.is_error:
+                    raise _normalize_error(response)
+                payload = response.json()
+        except ProviderError:
+            raise
+        except (httpx.HTTPError, ValueError) as error:
+            if isinstance(error, httpx.HTTPError):
+                raise _network_error(error) from error
+            raise ProviderError(
+                ProviderErrorCode.INVALID_PROVIDER_RESPONSE,
+                "Ollama returned an invalid model-pull response",
+            ) from error
+        if not isinstance(payload, dict) or payload.get("error"):
+            raise ProviderError(
+                ProviderErrorCode.PROVIDER_UNAVAILABLE,
+                "Ollama could not pull the selected model",
+                retryable=True,
+            )
+
     async def validate_model(self, model_id: str) -> ModelCapabilities:
         # Ollama does not expose a portable capability probe; installed-model
         # discovery is evidence only for availability, not unsupported features.

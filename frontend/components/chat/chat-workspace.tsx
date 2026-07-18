@@ -324,23 +324,23 @@ function MessageBubble({
   return (
     <article
       className={cn(
-        "rounded-xl border p-4 text-sm shadow-sm",
+        "rounded-2xl border p-4 text-sm shadow-soft",
         isPatient
-          ? "ml-auto max-w-[88%] border-teal bg-teal text-white"
+          ? "ml-auto max-w-[88%] border-teal/30 bg-teal text-white"
           : isHuman
-            ? "mr-auto max-w-[88%] border-indigo-200 bg-indigo-50"
-            : "mr-auto max-w-[88%] border-slate-200 bg-white"
+            ? "mr-auto max-w-[88%] border-teal/20 bg-teal-soft"
+            : "mr-auto max-w-[88%] border-line/15 bg-surface/95"
       )}
     >
       <div className="flex flex-wrap items-center justify-between gap-2">
         <p className={cn("font-semibold", isPatient ? "text-white" : "text-ink")}>
           {isPatient ? "You" : isHuman ? message.sender_name ?? "Healthcare representative" : "Cura AI"}
         </p>
-        <time className={cn("text-xs", isPatient ? "text-teal-50" : "text-slate-500")}>
+        <time className={cn("text-xs", isPatient ? "text-white/70" : "text-ink-soft")}>
           {formatDateTime(message.created_at)}
         </time>
       </div>
-      <p className={cn("mt-2 whitespace-pre-wrap leading-6", isPatient ? "text-white" : "text-slate-800")}>
+      <p className={cn("mt-2 whitespace-pre-wrap leading-6", isPatient ? "text-white" : "text-ink")}>
         {message.content || (message.status === "streaming" ? "Thinking…" : "")}
       </p>
 
@@ -351,19 +351,19 @@ function MessageBubble({
       ) : null}
 
       {message.citations.length > 0 ? (
-        <details className="mt-3 rounded-md border border-slate-200 bg-mist p-3 text-ink">
+        <details className="mt-3 rounded-xl border border-line/15 bg-mist/80 p-3 text-ink">
           <summary className="cursor-pointer text-xs font-semibold">Sources ({message.citations.length})</summary>
           <div className="mt-3 space-y-3">
             {message.citations.map((citation) => (
-              <section key={citation.id} className="rounded-md bg-white p-3 text-xs">
+              <section key={citation.id} className="rounded-lg bg-surface/90 p-3 text-xs">
                 <p className="font-semibold">
                   [{citation.document_title}, version {citation.document_version}]
                 </p>
-                <p className="mt-1 text-slate-600">
+                <p className="mt-1 text-ink-muted">
                   {citation.page_number ? `Page ${citation.page_number}` : "Page unavailable"}
                   {citation.section_title ? ` · ${citation.section_title}` : ""}
                 </p>
-                <p className="mt-2 leading-5 text-slate-700">{citation.excerpt}</p>
+                <p className="mt-2 leading-5 text-ink">{citation.excerpt}</p>
               </section>
             ))}
           </div>
@@ -798,7 +798,7 @@ export function ChatWorkspace() {
   return (
     <div className="flex min-h-[calc(100vh-9rem)] flex-col gap-4 lg:flex-row lg:gap-5">
       <aside className="shrink-0 lg:w-64">
-        <div className="rounded-xl border border-slate-200 bg-white p-3">
+        <div className="cura-panel p-3">
           <div className="mb-2 flex items-center justify-between gap-2">
             <h2 className="text-sm font-semibold text-ink">Conversations</h2>
             <Button
@@ -822,36 +822,36 @@ export function ChatWorkspace() {
                   onClick={() => void selectConversation(item)}
                   disabled={isSending}
                   className={cn(
-                    "min-w-[12rem] shrink-0 rounded-lg border px-3 py-2 text-left text-sm lg:min-w-0 lg:w-full",
+                    "min-w-[12rem] shrink-0 rounded-xl border px-3 py-2.5 text-left text-sm transition lg:min-w-0 lg:w-full",
                     selected
-                      ? "border-teal bg-teal text-white"
-                      : "border-slate-200 bg-white text-ink hover:bg-mist"
+                      ? "border-teal/40 bg-teal text-white shadow-soft"
+                      : "border-line/15 bg-surface/70 text-ink hover:border-teal/25 hover:bg-teal-soft/50"
                   )}
                 >
                   <span className="block truncate font-medium">
                     {space?.name ?? "Knowledge base"}
                   </span>
-                  <span className={cn("mt-0.5 block text-xs", selected ? "text-teal-50" : "text-slate-500")}>
+                  <span className={cn("mt-0.5 block text-xs", selected ? "text-white/70" : "text-ink-soft")}>
                     {formatDateTime(item.updated_at)}
                   </span>
                 </button>
               );
             })}
             {conversations.length === 0 ? (
-              <p className="px-1 text-sm text-slate-600">No previous conversations yet.</p>
+              <p className="px-1 text-sm text-ink-muted">No previous conversations yet.</p>
             ) : null}
           </div>
         </div>
       </aside>
 
-      <section className="flex min-h-[32rem] min-w-0 flex-1 flex-col overflow-hidden rounded-xl border border-slate-200 bg-white">
-        <header className="shrink-0 space-y-3 border-b border-slate-100 px-4 py-3 sm:px-5">
+      <section className="cura-panel flex min-h-[32rem] min-w-0 flex-1 flex-col overflow-hidden">
+        <header className="shrink-0 space-y-3 border-b border-line/15 px-4 py-4 sm:px-5">
           <div className="flex flex-wrap items-start justify-between gap-3">
             <div>
-              <h1 className="text-xl font-bold text-ink sm:text-2xl">
+              <h1 className="font-display text-2xl font-semibold tracking-tight text-ink sm:text-[1.7rem]">
                 Cura health information assistant
               </h1>
-              <p className="mt-1 text-sm text-slate-600">
+              <p className="mt-1 text-sm text-ink-muted">
                 General health information from an approved knowledge base — not a diagnosis.
               </p>
             </div>
@@ -876,7 +876,7 @@ export function ChatWorkspace() {
             <label className="grid min-w-0 flex-1 gap-1 text-sm font-medium text-ink sm:max-w-sm">
               Knowledge base
               <select
-                className="h-10 w-full rounded-md border border-slate-300 bg-white px-3 text-sm"
+                className="cura-field"
                 value={selectedKnowledgeBaseId}
                 onChange={(event) => selectKnowledgeBase(event.target.value)}
                 disabled={isSending}
@@ -904,7 +904,7 @@ export function ChatWorkspace() {
 
         {banner ? (
           <div
-            className="shrink-0 border-b border-amber-200 bg-amber-50 px-4 py-3 text-sm leading-6 text-amber-950 sm:px-5"
+            className="cura-alert-warning shrink-0 border-b px-4 py-3 text-sm leading-6 sm:px-5"
             aria-live="polite"
           >
             {banner}
@@ -914,7 +914,7 @@ export function ChatWorkspace() {
         {latestSafety?.urgency === "urgent" || latestSafety?.urgency === "emergency" ? (
           <div
             role="alert"
-            className="shrink-0 border-b-2 border-safety bg-orange-50 px-4 py-4 text-safety sm:px-5"
+            className="cura-alert-warning shrink-0 border-b-2 border-safety px-4 py-4 sm:px-5"
           >
             <div className="flex items-start gap-3">
               <AlertTriangle className="mt-0.5 h-5 w-5 shrink-0" aria-hidden="true" />
@@ -930,14 +930,14 @@ export function ChatWorkspace() {
         ) : null}
 
         {error ? (
-          <p role="alert" className="shrink-0 border-b border-red-100 bg-red-50 px-4 py-3 text-sm text-red-800 sm:px-5">
+          <p role="alert" className="cura-alert-danger shrink-0 border-b px-4 py-3 text-sm sm:px-5">
             {error}
           </p>
         ) : null}
 
         <div className="min-h-0 flex-1 space-y-4 overflow-y-auto px-4 py-4 sm:px-5">
           {messages.length === 0 ? (
-            <div className="rounded-lg border border-dashed border-slate-300 bg-mist p-8 text-center text-sm leading-6 text-slate-700">
+            <div className="cura-empty">
               Start a conversation when you are ready. Cura will cite approved sources when evidence is
               available.
             </div>
@@ -958,7 +958,7 @@ export function ChatWorkspace() {
         </div>
 
         <form
-          className="shrink-0 space-y-3 border-t border-slate-100 bg-white px-4 py-4 sm:px-5"
+          className="shrink-0 space-y-3 border-t border-line/15 bg-surface/50 px-4 py-4 sm:px-5"
           onSubmit={submitMessage}
         >
           <label className="block text-sm font-semibold text-ink" htmlFor="chat-message">

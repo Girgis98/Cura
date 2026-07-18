@@ -49,3 +49,12 @@ def test_langfuse_requires_https_outside_development() -> None:
             langfuse_public_key=SecretStr("pk-lf-private"),
             langfuse_secret_key=SecretStr("sk-lf-private"),
         )
+
+
+def test_local_runtime_allowlist_is_normalized_and_rejects_unknown_values() -> None:
+    settings = Settings(local_runtime_allowlist=" ollama, INFINITY,ollama ")
+
+    assert settings.parsed_local_runtime_allowlist == frozenset({"ollama", "infinity"})
+
+    with pytest.raises(ValidationError):
+        Settings(local_runtime_allowlist="ollama,unexpected_runtime")
