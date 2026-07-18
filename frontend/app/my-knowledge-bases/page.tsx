@@ -1,7 +1,5 @@
-import { AppShell } from "@/components/app-shell";
-import { KnowledgeBasePortal } from "@/components/knowledge-bases/knowledge-base-portal";
-import { RoleGate } from "@/components/role-gate";
+import { redirect } from "next/navigation";
 
 export default function MyKnowledgeBasesPage() {
-  return <AppShell><RoleGate allowedRoles={["patient"]}><KnowledgeBasePortal mode="mine" /></RoleGate></AppShell>;
+  redirect("/knowledge-bases?filter=mine");
 }

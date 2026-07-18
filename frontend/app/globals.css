@@ -4,76 +4,76 @@
 
 :root {
   color-scheme: light;
-  --ink: 12 36 56;
-  --ink-muted: 74 101 122;
-  --ink-soft: 107 132 151;
-  --mist: 231 243 244;
-  --mist-deep: 213 233 235;
-  --teal: 13 115 119;
-  --teal-deep: 9 84 86;
-  --teal-soft: 217 239 239;
-  --teal-bright: 20 145 155;
+  /* Use local/system fonts so production builds do not require Google Fonts. */
+  --font-sans: ui-sans-serif, system-ui, -apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif;
+  --font-display: Georgia, "Times New Roman", serif;
+  /* Prototype-aligned: warm canvas, deep green nav, brand teal */
+  --ink: 23 49 46;
+  --ink-muted: 96 115 111;
+  --ink-soft: 120 140 135;
+  --mist: 245 248 247;
+  --mist-deep: 238 245 243;
+  --teal: 8 127 115;
+  --teal-deep: 5 104 95;
+  --teal-soft: 223 243 239;
+  --teal-bright: 56 185 173;
+  --nav: 18 59 55;
+  --nav-muted: 185 207 202;
   --surface: 255 255 255;
-  --surface-muted: 248 252 252;
+  --surface-muted: 238 245 243;
   --panel: 255 255 255;
-  --panel-alpha: 0.82;
-  --line: 12 36 56;
-  --line-alpha: 0.12;
-  --safety: 165 61 0;
-  --danger-bg: 254 242 242;
-  --danger-fg: 153 27 27;
-  --danger-border: 254 202 202;
-  --warning-bg: 255 251 235;
-  --warning-fg: 120 53 15;
-  --warning-border: 253 230 138;
-  --success-bg: 236 253 245;
-  --success-fg: 6 95 70;
-  --success-border: 167 243 208;
-  --shadow-panel: 0 1px 0 rgba(12, 36, 56, 0.04), 0 12px 32px -16px rgba(12, 36, 56, 0.18);
-  --shadow-soft: 0 8px 24px -12px rgba(12, 36, 56, 0.16);
-  --page-bg: #e8f2f3;
-  --page-gradient:
-    radial-gradient(ellipse 90% 55% at 8% -8%, rgba(13, 115, 119, 0.18), transparent 58%),
-    radial-gradient(ellipse 70% 45% at 96% 4%, rgba(12, 36, 56, 0.08), transparent 52%),
-    radial-gradient(ellipse 50% 40% at 70% 100%, rgba(13, 115, 119, 0.08), transparent 55%),
-    linear-gradient(180deg, #eef6f7 0%, #e3eef0 48%, #dde9eb 100%);
+  --panel-alpha: 0.96;
+  --line: 216 228 225;
+  --line-alpha: 1;
+  --safety: 166 99 23;
+  --danger-bg: 255 240 240;
+  --danger-fg: 178 59 59;
+  --danger-border: 240 180 180;
+  --warning-bg: 255 247 230;
+  --warning-fg: 166 99 23;
+  --warning-border: 235 200 140;
+  --success-bg: 232 248 240;
+  --success-fg: 31 122 83;
+  --success-border: 160 210 180;
+  --shadow-panel: 0 14px 36px rgba(30, 73, 66, 0.09);
+  --shadow-soft: 0 5px 16px rgba(30, 73, 66, 0.1);
+  --page-bg: #f5f8f7;
+  --page-gradient: none;
 }
 
 .dark {
   color-scheme: dark;
-  --ink: 232 240 242;
-  --ink-muted: 156 178 190;
-  --ink-soft: 120 145 160;
-  --mist: 17 30 38;
-  --mist-deep: 24 40 50;
-  --teal: 45 168 172;
-  --teal-deep: 32 140 144;
-  --teal-soft: 22 52 58;
-  --teal-bright: 64 190 194;
-  --surface: 28 42 52;
-  --surface-muted: 22 34 43;
-  --panel: 30 44 54;
-  --panel-alpha: 0.88;
-  --line: 200 220 228;
-  --line-alpha: 0.14;
-  --safety: 255 170 110;
+  --ink: 232 242 240;
+  --ink-muted: 160 180 175;
+  --ink-soft: 125 148 143;
+  --mist: 14 28 26;
+  --mist-deep: 20 38 35;
+  --teal: 56 185 173;
+  --teal-deep: 40 160 150;
+  --teal-soft: 24 52 48;
+  --teal-bright: 90 210 198;
+  --nav: 10 32 30;
+  --nav-muted: 140 168 162;
+  --surface: 26 42 40;
+  --surface-muted: 18 32 30;
+  --panel: 28 44 42;
+  --panel-alpha: 0.94;
+  --line: 70 95 90;
+  --line-alpha: 1;
+  --safety: 220 160 80;
   --danger-bg: 64 28 28;
   --danger-fg: 254 202 202;
   --danger-border: 127 29 29;
-  --warning-bg: 64 48 18;
+  --warning-bg: 58 44 18;
   --warning-fg: 253 230 138;
   --warning-border: 120 80 20;
   --success-bg: 20 52 42;
   --success-fg: 167 243 208;
   --success-border: 6 95 70;
-  --shadow-panel: 0 1px 0 rgba(255, 255, 255, 0.04), 0 16px 40px -18px rgba(0, 0, 0, 0.55);
-  --shadow-soft: 0 10px 28px -14px rgba(0, 0, 0, 0.5);
-  --page-bg: #0d171e;
-  --page-gradient:
-    radial-gradient(ellipse 90% 55% at 8% -8%, rgba(45, 168, 172, 0.16), transparent 58%),
-    radial-gradient(ellipse 70% 45% at 96% 4%, rgba(45, 168, 172, 0.08), transparent 52%),
-    radial-gradient(ellipse 50% 40% at 70% 100%, rgba(12, 36, 56, 0.45), transparent 55%),
-    linear-gradient(180deg, #101c24 0%, #0d171e 48%, #0b141a 100%);
+  --shadow-panel: 0 14px 36px rgba(0, 0, 0, 0.45);
+  --shadow-soft: 0 8px 20px rgba(0, 0, 0, 0.4);
+  --page-bg: #0e1a18;
+  --page-gradient: none;
 }
 
 * {
@@ -87,6 +87,8 @@ body {
   background-color: var(--page-bg);
   background-image: var(--page-gradient);
   background-attachment: fixed;
+  font-size: 15px;
+  line-height: 1.5;
 }
 
 button,
@@ -99,37 +101,37 @@ textarea {
 @layer components {
   .cura-eyebrow {
     font-size: 0.7rem;
-    font-weight: 600;
-    letter-spacing: 0.16em;
+    font-weight: 700;
+    letter-spacing: 0.13em;
     text-transform: uppercase;
     color: rgb(var(--teal));
   }
 
   .cura-title {
-    font-family: var(--font-display), var(--font-sans), ui-sans-serif, sans-serif;
+    font-family: var(--font-display), Georgia, "Times New Roman", serif;
     font-size: 1.875rem;
-    font-weight: 600;
+    font-weight: 500;
     letter-spacing: -0.02em;
+    line-height: 1.16;
     color: rgb(var(--ink));
   }
 
   .cura-lede {
     max-width: 42rem;
-    font-size: 0.875rem;
+    font-size: 0.9375rem;
     line-height: 1.6;
     color: rgb(var(--ink-muted));
   }
 
   .cura-panel {
-    border-radius: 1rem;
+    border-radius: 0.875rem;
     border: 1px solid rgb(var(--line) / var(--line-alpha));
     background: rgb(var(--panel) / var(--panel-alpha));
     box-shadow: var(--shadow-panel);
-    backdrop-filter: blur(12px);
   }
 
   .cura-panel-solid {
-    border-radius: 1rem;
+    border-radius: 0.875rem;
     border: 1px solid rgb(var(--line) / var(--line-alpha));
     background: rgb(var(--surface));
     box-shadow: var(--shadow-panel);
@@ -138,7 +140,7 @@ textarea {
   .cura-field {
     height: 2.5rem;
     width: 100%;
-    border-radius: 0.75rem;
+    border-radius: 0.625rem;
     border: 1px solid rgb(var(--line) / var(--line-alpha));
     background: rgb(var(--surface));
     padding: 0 0.75rem;
@@ -164,7 +166,7 @@ textarea {
   }
 
   .cura-empty {
-    border-radius: 1rem;
+    border-radius: 0.875rem;
     border: 1px dashed rgb(var(--teal) / 0.35);
     background: rgb(var(--teal-soft) / 0.7);
     padding: 2.5rem 1.5rem;
@@ -193,5 +195,12 @@ textarea {
     border: 1px solid rgb(var(--success-border) / 0.8);
     background: rgb(var(--success-bg) / 0.95);
     color: rgb(var(--success-fg));
+  }
+
+  .cura-alert-info {
+    border-radius: 0.75rem;
+    border: 1px solid rgb(var(--line) / var(--line-alpha));
+    background: rgb(var(--teal-soft) / 0.85);
+    color: rgb(var(--ink));
   }
 }

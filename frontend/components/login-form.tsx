@@ -9,6 +9,7 @@ import { Card, CardContent, CardHeader } from "@/components/ui/card";
 import { Input } from "@/components/ui/input";
 import { login } from "@/lib/api";
 import type { UserRole } from "@/lib/types";
+import { isShellV2Enabled } from "@/lib/ui-flags";
 
 const destinationByRole: Record<UserRole, string> = {
   patient: "/chat",
@@ -17,6 +18,13 @@ const destinationByRole: Record<UserRole, string> = {
   review_agent: "/review",
   admin: "/admin"
 };
+
+function destinationForRole(role: UserRole): string {
+  if (role === "patient" && isShellV2Enabled()) {
+    return "/home";
+  }
+  return destinationByRole[role];
+}
 
 export function LoginForm() {
   const router = useRouter();
@@ -33,7 +41,7 @@ export function LoginForm() {
     try {
       const result = await login(email, password);
       signIn(result.access_token, result.user);
-      router.replace(destinationByRole[result.user.role]);
+      router.replace(destinationForRole(result.user.role));
     } catch {
       setError("Unable to sign in with those credentials.");
     } finally {

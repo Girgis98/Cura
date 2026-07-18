@@ -6,6 +6,7 @@ import { CheckCircle2, ClipboardPenLine, LockKeyhole, Send, UserCheck, XCircle }
 import { useAuth } from "@/components/auth-provider";
 import { Button } from "@/components/ui/button";
 import { Card, CardContent, CardHeader } from "@/components/ui/card";
+import { EmptyState } from "@/components/ui/empty-state";
 import { StatusBadge } from "@/components/ui/status-badge";
 import { Textarea } from "@/components/ui/textarea";
 import { apiRequest, isApiError } from "@/lib/api";
@@ -237,7 +238,11 @@ export function AgentConsole() {
           <CardContent className="space-y-2">
             {loading ? <p className="text-sm text-ink-muted">Loading queue…</p> : null}
             {!loading && queue.length === 0 ? (
-              <p className="text-sm leading-6 text-ink-muted">No conversations are awaiting claim.</p>
+              <EmptyState
+                title="No conversations are awaiting claim."
+                description="When a patient requests a representative, escalations appear here sorted for claim."
+                className="border-0 bg-transparent p-4 shadow-none"
+              />
             ) : null}
             {queue.map((item) => (
               <button

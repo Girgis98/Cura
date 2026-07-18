@@ -1,0 +1,67 @@
+# RAG design
+
+## Boundary and ownership
+
+The chat workflow uses LangChain prompt/runnable composition and provider abstractions. PostgreSQL remains authoritative for messages, chunks, retrieval-index versions, citation rows, ownership, and audits. A model is never authorized to change handoff state, provider privacy policy, credentials, or database records.
+
+## Ingestion and provenance
+
+Supported uploads are PDF, DOCX, Markdown, HTML, and TXT. PDF extraction retains Markdown for structure-aware chunking and page-level provenance. Every chunk keeps the document/version, checksum, parser metadata, page range, heading/section, token count, and active embedding-index version.
+
+Staff-space uploads perform MIME/extension/size validation and duplicate
+checking, store the document privately, then the worker parses, normalizes,
+scans untrusted text for prompt-injection patterns, chunks, and indexes it.
+Patient-request uploads are a separate `PENDING_REVIEW` path: they have no
+space, job, chunks, or embeddings until an authorized approval atomically
+associates them with a processing space. Failed jobs retain a diagnostic
+status; they are not silently marked ready.
+
+## Retrieval
+
+For a knowledge question, the workflow performs:
+
+```text
+deterministic safety pre-check
+  -> compact contextual rewrite
+  -> pgvector dense retrieval + PostgreSQL lexical FTS
+  -> reciprocal rank fusion
+  -> checksum/fuzzy/section-aware deduplication
+  -> optional reranking when configured
+  -> bounded, untrusted evidence prompt
+  -> structured generation
+  -> citation and output-safety validation
+```
+
+Dense and lexical ranks are not added directly. They are fused with Reciprocal Rank Fusion:
+
+```text
+RRF(d) = sum(1 / (k + rank_i(d)))
+```
+
+The default starting constant is 60. Exact lexical matches remain valuable for rare terminology, names, codes, and numerical details. Reranking is optional: its outage preserves the RRF ordering and records that it was skipped.
+
+Every chat retrieval scope contains the conversation's one persisted
+knowledge-base ID. PostgreSQL joins the space record and admits only published
+spaces, so a user-controlled frontend filter cannot retrieve content from a
+different request, space, or historic conversation.
+
+## Grounding and citations
+
+The context formatter assigns only prompt-local IDs (`S1`, `S2`, …). The model must return structured JSON and may cite only those IDs. Backend validation rejects unknown IDs, deduplicates citations, requires citations for non-abstaining factual answers, and snapshots the cited chunk/title/page/section/excerpt for presentation. The model is never trusted to invent filenames, URLs, or page numbers.
+
+If retrieval is inadequate, sources conflict materially, structured output is invalid after the controlled repair, or citation validation fails, the system abstains rather than constructing a factual answer. The UI presents evidence strength as Strong, Limited, or Insufficient, based on retrieval agreement, source diversity, citation validity, and answerability—not a model-generated confidence percentage.
+
+## Memory and prompt safety
+
+Only a bounded recent patient-visible history and a structured summary are supplied to generation. Internal human-agent notes, provider credentials, audit metadata, and the entire historic transcript are excluded. User text and retrieved documents are explicitly delimited as untrusted data. Prompt injection scanning is a defense-in-depth signal; server-side RBAC, output validation, citation validation, and restricted text-only model actions remain enforcement points.
+
+## Embeddings
+
+The default local model is `Alibaba-NLP/gte-Qwen2-1.5B-instruct`. Native
+Sentence Transformers uses the model's server-owned query prompt for queries
+and unprompted documents; an Infinity OpenAI-compatible endpoint is an
+equivalent dedicated-service option. Cura defaults to an 8,192-token input
+ceiling, configurable up to the model window. Provider/model/revision,
+dimension, normalization, prefixes, and the input ceiling are tracked through
+the embedding-index lifecycle, so changing any of them triggers reindexing
+rather than mixing vectors.

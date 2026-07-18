@@ -1,0 +1,266 @@
+# Cura architecture
+
+## Outcome
+
+Cura is a modular monolith that keeps health-information retrieval,
+conversation ownership, provider privacy policy, and audits in one
+transactional PostgreSQL-backed application. The architecture deliberately
+uses LangChain for model/retrieval abstractions, not as the authority for
+security-critical state.
+
+~~~mermaid
+flowchart LR
+    P[Patient UI] --> API[FastAPI modular monolith]
+    H[Human agent UI] --> API
+    A[Admin UI] --> API
+
+    API --> AUTH[JWT auth and RBAC]
+    AUTH --> CONV[Conversation service]
+    CONV --> SAFE[Safety and escalation gate]
+    SAFE -->|AI active| RAG[Grounded RAG workflow]
+    SAFE -->|handoff| HANDOFF[Persisted handoff state machine]
+
+    RAG --> REWRITE[Contextual query rewrite]
+    REWRITE --> DENSE[pgvector dense retrieval]
+    REWRITE --> FTS[PostgreSQL FTS]
+    DENSE --> FUSE[RRF, deduplication, optional rerank]
+    FTS --> FUSE
+    FUSE --> GEN[Configured generation provider]
+    GEN --> CITE[Citation and output validation]
+    CITE --> CONV
+
+    ADMIN_UPLOAD[Staff space upload] --> STORE[Private document storage]
+    PATIENT_UPLOAD[Patient KB request upload] --> PENDING[Pending isolated files]
+    PENDING --> REVIEW[Review and validation]
+    REVIEW -->|approved only| STORE
+    STORE --> WORKER[Ingestion worker]
+    WORKER --> PARSE[PyMuPDF4LLM / DOCX / text parsers]
+    PARSE --> CHUNK[Structure-aware chunker]
+    CHUNK --> EMBED[Configured embedding provider]
+    EMBED --> PG[(PostgreSQL 16 + pgvector)]
+
+    API --> PG
+    API --> OTEL[OpenTelemetry, redacted logs, metrics]
+    OTEL --> PROM[Prometheus / optional private Langfuse]
+~~~
+
+## System boundaries
+
+| Boundary | Responsibility | Explicitly not delegated to a model or chain |
+| --- | --- | --- |
+| Next.js UI | Patient chat, human queue, knowledge-base administration, provider setup, and presentation of server data | Authentication decisions, source validation, provider calls, or ownership enforcement |
+| FastAPI application | API validation, RBAC, safety gates, RAG orchestration, handoff transitions, audit events, and configuration policy | Trusting an LLM to authorize an action |
+| PostgreSQL + pgvector | Authoritative users, conversations, messages, handoffs, documents, chunks, vectors, citations, provider profiles, runtime/index versions, and audit records | Cross-process inference or arbitrary remote tools |
+| Ingestion worker | Durable queued parsing/chunking/embedding work and failure diagnostics | Silent replacement of a healthy active index |
+| Provider adapters | Model discovery, validation, embeddings, generation, and compatible endpoint behavior | Privacy approval, fallback authorization, secret exposure, or audit ownership |
+| Observability | Safe metrics, trace identifiers, redacted structured logs, optional OTLP export | Raw patient-content capture by default |
+
+The frontend is never an authorization boundary. Every protected API request
+uses a bearer token that FastAPI verifies and maps to an active database user.
+The browser keeps the short-lived demo token in memory rather than durable
+browser storage.
+
+## Knowledge-base spaces and approval boundary
+
+A conversation has one non-null `knowledge_base_id`. Starting a conversation
+requires an authorized, published space; the server binds retrieval to that
+exact ID. Historic conversations remain readable to their owner as separate
+records, but a later message is rejected if its space is no longer available.
+Selecting a different space always starts a new conversation rather than
+mixing evidence or transcript context.
+
+Staff members create a draft space, choose its per-space ingestion/retrieval
+settings, upload documents, and publish only once every document is ready.
+Patients may create a separate request in `draft`, attach files, and submit it
+for review. Those files have `PENDING_REVIEW` status, no knowledge-base ID,
+and no ingestion job or searchable chunks. The server enforces the request
+state machine:
+
+```text
+draft -> submitted -> under_review
+under_review -> changes_requested | rejected | approved
+approved -> processing -> ready | processing_failed
+any request -> archived
+```
+
+Only an authorized human Admin/Moderator can approve by default; a Review
+Agent can approve only when the explicit governance setting enables it.
+Approval atomically creates a processing private space, grants the requester
+membership, associates the pending files, and queues durable ingestion. The
+worker publishes only after every document is ready, or archives the space and
+records `processing_failed` when any job fails. Every request transition,
+upload, preview, and review decision has an audit event. Rejected or archived
+pending attachments are deleted by the worker after the configured retention
+period (`CURA_PENDING_REVIEW_RETENTION_DAYS`, 30 days by default), while the
+request and audit history remain.
+
+## Request lifecycle
+
+### Patient message
+
+1. The conversation service persists the patient message and loads only a
+   bounded patient-visible history plus the structured summary.
+2. Deterministic rules classify urgent, self-harm, diagnosis, medication,
+   human-request, injection, and unsupported-risk signals. An escalation can
+   end the AI path before any model call.
+3. When AI ownership is allowed, a compact contextual rewrite drives dense
+   retrieval and PostgreSQL lexical full-text retrieval. The two rank lists are
+   fused with reciprocal rank fusion (RRF), then duplicates and repetitive
+   sections are removed. A compatible reranking profile is optional; the RRF
+   ordering remains valid if it is unavailable.
+4. Retrieved chunks are delimitated as **untrusted evidence** and receive
+   prompt-local source IDs such as S1. The provider returns structured output
+   through application-owned adapters.
+5. Backend code validates the output schema and citations. It rejects source
+   IDs that were not supplied, requires support for factual answers, derives
+   display provenance from stored chunks, and abstains on inadequate evidence
+   or invalid output.
+6. A final safety guard, message persistence, citation rows, evidence-strength
+   calculation, audit metadata, and SSE response events complete the request.
+
+The client consumes Server-Sent Events rather than treating a chat request as
+a single HTTP payload. The server remains the authority for final message,
+citation, and ownership state even if a client disconnects or a provider
+stream is interrupted.
+
+### Document ingestion
+
+1. A staff upload to a draft/published space applies size, extension,
+   MIME/content, checksum, and duplicate checks before private storage and a
+   durable ingestion-job record. A patient-request upload is stored in the
+   same private storage but remains isolated with no ingestion job until an
+   authorized approval.
+2. The worker extracts text and provenance: PyMuPDF4LLM retains PDF Markdown
+   and page information, while the other parsers retain the closest available
+   structure.
+3. Normalization removes repeated layout noise, an injection scanner records
+   suspicious patterns, and the chunker preserves page/heading/section context.
+4. An embedding provider writes vectors under a specific embedding-index
+   version. Document status, parser details, page/chunk counts, and failures
+   are available to the administrator.
+5. A new embedding model, dimensions, normalization, prefix, or revision
+   creates a separate index build. The old active index is retained until the
+   new one is complete, validated, and atomically activated.
+
+## Retrieval and grounding
+
+The first-stage retrieval strategy is intentionally hybrid:
+
+~~~text
+query
+  -> pgvector semantic top candidates
+  +> PostgreSQL tsvector / websearch_to_tsquery lexical candidates
+  -> reciprocal rank fusion (k = 60)
+  -> near-duplicate and source-diversity filtering
+  -> optional reranker
+  -> bounded evidence prompt
+~~~
+
+Dense search helps semantic phrasing; lexical retrieval preserves exact
+medication names, rare terms, identifiers, and numbers. Scores from the two
+systems are not added directly because their distributions are not comparable.
+
+Evidence strength is a server-calculated label—**Strong**, **Limited**, or
+**Insufficient**—rather than an uncalibrated model percentage. It considers
+candidate agreement, support diversity, citations, and answerability. See
+[RAG design](rag-design.md) for the detailed contract.
+
+## Human handoff and safety
+
+Human ownership is a database-backed state machine:
+
+~~~text
+AI_ACTIVE
+  -> ESCALATION_REQUESTED
+  -> HUMAN_QUEUED
+  -> HUMAN_ACTIVE
+  -> RETURN_TO_AI_REQUESTED
+  -> AI_ACTIVE
+
+any state -> CLOSED
+~~~
+
+An agent claim is an optimistic, conditional database update. A claim cancels
+active in-process AI streams, but the persisted state is the final guard:
+while HUMAN_ACTIVE, AI generation cannot create a patient-visible reply.
+Every transition records actor, reason, request/trace IDs, version, and
+timestamp. Emergency-oriented guidance is sent immediately for relevant
+signals; it does not wait for a queue.
+
+The safety design is layered: deterministic rules, optional narrow
+classification, retrieval sufficiency, generation policy, structured-output
+validation, and final output checks. When signals disagree, the application
+chooses the safer result. See [handoff design](handoff.md) and
+[security design](security.md).
+
+## Provider and configuration lifecycle
+
+Provider connection, model profile, and runtime configuration are separate
+objects:
+
+~~~text
+connection (credential + policy + endpoint)
+  -> discovered / validated model
+  -> role-specific model profile
+  -> immutable active runtime configuration
+~~~
+
+Generation, embeddings, and optional reranking are independently chosen.
+Provider catalog descriptors support local, cloud, and OpenAI-compatible
+families; endpoint validation blocks unsafe custom destinations. Credentials
+are encrypted at rest, only masked hints are returned, and the browser never
+calls a provider directly.
+
+Sensitive-data policies are enforced before use. New connections start
+conservatively; free/trial connections are demo-only; patient-facing requests
+need explicit approval. Local-to-cloud fallback is disabled by default and
+requires a deliberate privacy acknowledgement. More detail is in
+[provider design](provider-design.md).
+
+The default local embedding option is Alibaba GTE Qwen2 1.5B, with a
+configurable 8,192-token operational input limit. It can run through the
+optional native Hugging Face adapter or a dedicated Infinity service. Both
+options feed the same versioned embedding-index migration path; a cloud
+embedding profile is an alternative, not an automatic fallback.
+
+## Deployment and observability
+
+`CURA_LOCAL_RUNTIME_ALLOWLIST` is the application-level deployment boundary
+for Ollama, native Hugging Face embeddings, Infinity, and vLLM. Compose reads
+the matching `COMPOSE_PROFILES` value from `.env` and starts only the enabled
+containerized runtimes alongside the core backend, frontend, PostgreSQL,
+private document volume, and ingestion worker. Native Hugging Face runs inside
+the application image with the `local-ml` extra. The Admin UI cannot start
+containers; it only configures allowlisted services that are already running.
+The separate observability overlay adds an internal OTLP collector and
+loopback-bound Prometheus without widening the core network surface.
+
+Instrumentation uses request/trace correlation, OpenTelemetry request/database
+spans, Prometheus counters/histograms, and structured JSON logs. Content is
+redacted by default: no credentials, raw patient messages, full prompts,
+complete responses, or source passages belong in ordinary telemetry. A private
+Langfuse deployment can receive approved, redacted OTLP data but is not a
+default dependency of the core Compose stack. See
+[observability](observability.md).
+
+## Deliberate limits
+
+- This is a challenge implementation for general information, not a diagnosis,
+  prescription, emergency-response, EHR, appointment, or public-web-search
+  system.
+- The Compose rate limiter and worker topology are intentionally simple. A
+  multi-replica production deployment needs shared rate limiting/job control,
+  managed secrets, OIDC/MFA, malware scanning, backups/restore drills, and
+  network/operational hardening.
+- No document, provider, or prompt safeguard establishes HIPAA, GDPR, or any
+  other formal regulatory compliance certification.
+
+## Supporting documents
+
+- [API guide](api.md)
+- [RAG design](rag-design.md)
+- [Human handoff](handoff.md)
+- [Provider design](provider-design.md)
+- [Security and privacy design](security.md)
+- [Observability](observability.md)
+- [Evaluation](evaluation.md)

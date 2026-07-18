@@ -5,6 +5,7 @@ import { AlertTriangle, Copy, MessageCircleMore, Send, Square, ThumbsDown, Thumb
 
 import { useAuth } from "@/components/auth-provider";
 import { Button } from "@/components/ui/button";
+import { EmptyState } from "@/components/ui/empty-state";
 import { StatusBadge } from "@/components/ui/status-badge";
 import { Textarea } from "@/components/ui/textarea";
 import { apiRequest, isAbortError, isApiError } from "@/lib/api";
@@ -937,10 +938,10 @@ export function ChatWorkspace() {
 
         <div className="min-h-0 flex-1 space-y-4 overflow-y-auto px-4 py-4 sm:px-5">
           {messages.length === 0 ? (
-            <div className="cura-empty">
-              Start a conversation when you are ready. Cura will cite approved sources when evidence is
-              available.
-            </div>
+            <EmptyState
+              title="Start when you are ready"
+              description="Cura will cite approved sources when evidence is available. Choose a knowledge base above to begin."
+            />
           ) : (
             <div className="space-y-4" aria-live="polite">
               {messages.map((message) => (

@@ -62,26 +62,42 @@ def upgrade() -> None:
         sa.Column("status", space_status, nullable=False, server_default="draft"),
         sa.Column("owner_id", sa.String(length=36), nullable=True),
         sa.Column("created_by", sa.String(length=36), nullable=True),
-        sa.Column("access_rules_json", sa.JSON(), nullable=False, server_default=sa.text("'{}'::json")),
         sa.Column(
-            "ingestion_settings_json", sa.JSON(), nullable=False, server_default=sa.text("'{}'::json")
+            "access_rules_json", sa.JSON(), nullable=False, server_default=sa.text("'{}'::json")
         ),
         sa.Column(
-            "retrieval_settings_json", sa.JSON(), nullable=False, server_default=sa.text("'{}'::json")
+            "ingestion_settings_json",
+            sa.JSON(),
+            nullable=False,
+            server_default=sa.text("'{}'::json"),
+        ),
+        sa.Column(
+            "retrieval_settings_json",
+            sa.JSON(),
+            nullable=False,
+            server_default=sa.text("'{}'::json"),
         ),
         sa.Column("published_at", sa.DateTime(timezone=True), nullable=True),
         sa.Column("archived_at", sa.DateTime(timezone=True), nullable=True),
         sa.Column(
-            "created_at", sa.DateTime(timezone=True), nullable=False, server_default=sa.text("CURRENT_TIMESTAMP")
+            "created_at",
+            sa.DateTime(timezone=True),
+            nullable=False,
+            server_default=sa.text("CURRENT_TIMESTAMP"),
         ),
         sa.Column(
-            "updated_at", sa.DateTime(timezone=True), nullable=False, server_default=sa.text("CURRENT_TIMESTAMP")
+            "updated_at",
+            sa.DateTime(timezone=True),
+            nullable=False,
+            server_default=sa.text("CURRENT_TIMESTAMP"),
         ),
         sa.ForeignKeyConstraint(["owner_id"], ["users.id"], ondelete="SET NULL"),
         sa.ForeignKeyConstraint(["created_by"], ["users.id"], ondelete="SET NULL"),
         sa.PrimaryKeyConstraint("id"),
     )
-    op.create_index("ix_knowledge_bases_status_visibility", "knowledge_bases", ["status", "visibility"])
+    op.create_index(
+        "ix_knowledge_bases_status_visibility", "knowledge_bases", ["status", "visibility"]
+    )
     op.create_index("ix_knowledge_bases_owner", "knowledge_bases", ["owner_id"])
 
     op.create_table(
@@ -91,7 +107,10 @@ def upgrade() -> None:
         sa.Column("user_id", sa.String(length=36), nullable=False),
         sa.Column("created_by", sa.String(length=36), nullable=True),
         sa.Column(
-            "created_at", sa.DateTime(timezone=True), nullable=False, server_default=sa.text("CURRENT_TIMESTAMP")
+            "created_at",
+            sa.DateTime(timezone=True),
+            nullable=False,
+            server_default=sa.text("CURRENT_TIMESTAMP"),
         ),
         sa.ForeignKeyConstraint(["knowledge_base_id"], ["knowledge_bases.id"], ondelete="CASCADE"),
         sa.ForeignKeyConstraint(["user_id"], ["users.id"], ondelete="CASCADE"),
@@ -109,28 +128,45 @@ def upgrade() -> None:
         sa.Column("description", sa.Text(), nullable=False, server_default=""),
         sa.Column("requested_visibility", visibility, nullable=False, server_default="private"),
         sa.Column(
-            "access_preferences_json", sa.JSON(), nullable=False, server_default=sa.text("'{}'::json")
+            "access_preferences_json",
+            sa.JSON(),
+            nullable=False,
+            server_default=sa.text("'{}'::json"),
         ),
         sa.Column("state", request_state, nullable=False, server_default="draft"),
         sa.Column("reviewer_id", sa.String(length=36), nullable=True),
         sa.Column("review_reason", sa.Text(), nullable=True),
-        sa.Column("validation_json", sa.JSON(), nullable=False, server_default=sa.text("'{}'::json")),
+        sa.Column(
+            "validation_json", sa.JSON(), nullable=False, server_default=sa.text("'{}'::json")
+        ),
         sa.Column("knowledge_base_id", sa.String(length=36), nullable=True),
         sa.Column("submitted_at", sa.DateTime(timezone=True), nullable=True),
         sa.Column("reviewed_at", sa.DateTime(timezone=True), nullable=True),
         sa.Column(
-            "created_at", sa.DateTime(timezone=True), nullable=False, server_default=sa.text("CURRENT_TIMESTAMP")
+            "created_at",
+            sa.DateTime(timezone=True),
+            nullable=False,
+            server_default=sa.text("CURRENT_TIMESTAMP"),
         ),
         sa.Column(
-            "updated_at", sa.DateTime(timezone=True), nullable=False, server_default=sa.text("CURRENT_TIMESTAMP")
+            "updated_at",
+            sa.DateTime(timezone=True),
+            nullable=False,
+            server_default=sa.text("CURRENT_TIMESTAMP"),
         ),
         sa.ForeignKeyConstraint(["requester_id"], ["users.id"], ondelete="RESTRICT"),
         sa.ForeignKeyConstraint(["reviewer_id"], ["users.id"], ondelete="SET NULL"),
         sa.ForeignKeyConstraint(["knowledge_base_id"], ["knowledge_bases.id"], ondelete="SET NULL"),
         sa.PrimaryKeyConstraint("id"),
     )
-    op.create_index("ix_knowledge_base_requests_requester", "knowledge_base_requests", ["requester_id", "updated_at"])
-    op.create_index("ix_knowledge_base_requests_state", "knowledge_base_requests", ["state", "updated_at"])
+    op.create_index(
+        "ix_knowledge_base_requests_requester",
+        "knowledge_base_requests",
+        ["requester_id", "updated_at"],
+    )
+    op.create_index(
+        "ix_knowledge_base_requests_state", "knowledge_base_requests", ["state", "updated_at"]
+    )
 
     op.create_table(
         "knowledge_base_request_events",
@@ -143,7 +179,10 @@ def upgrade() -> None:
         sa.Column("reason", sa.Text(), nullable=True),
         sa.Column("metadata_json", sa.JSON(), nullable=False, server_default=sa.text("'{}'::json")),
         sa.Column(
-            "created_at", sa.DateTime(timezone=True), nullable=False, server_default=sa.text("CURRENT_TIMESTAMP")
+            "created_at",
+            sa.DateTime(timezone=True),
+            nullable=False,
+            server_default=sa.text("CURRENT_TIMESTAMP"),
         ),
         sa.ForeignKeyConstraint(["request_id"], ["knowledge_base_requests.id"], ondelete="CASCADE"),
         sa.PrimaryKeyConstraint("id"),
@@ -159,13 +198,25 @@ def upgrade() -> None:
         "documents", sa.Column("knowledge_base_request_id", sa.String(length=36), nullable=True)
     )
     op.create_foreign_key(
-        "fk_documents_knowledge_base", "documents", "knowledge_bases", ["knowledge_base_id"], ["id"], ondelete="SET NULL"
+        "fk_documents_knowledge_base",
+        "documents",
+        "knowledge_bases",
+        ["knowledge_base_id"],
+        ["id"],
+        ondelete="SET NULL",
     )
     op.create_foreign_key(
-        "fk_documents_knowledge_base_request", "documents", "knowledge_base_requests", ["knowledge_base_request_id"], ["id"], ondelete="SET NULL"
+        "fk_documents_knowledge_base_request",
+        "documents",
+        "knowledge_base_requests",
+        ["knowledge_base_request_id"],
+        ["id"],
+        ondelete="SET NULL",
     )
     op.create_index("ix_documents_knowledge_base", "documents", ["knowledge_base_id"])
-    op.create_index("ix_documents_knowledge_base_request", "documents", ["knowledge_base_request_id"])
+    op.create_index(
+        "ix_documents_knowledge_base_request", "documents", ["knowledge_base_request_id"]
+    )
 
     op.execute(
         f"""
@@ -184,16 +235,27 @@ def upgrade() -> None:
         "WHERE knowledge_base_id IS NULL AND knowledge_base_request_id IS NULL"
     )
 
-    op.add_column("conversations", sa.Column("knowledge_base_id", sa.String(length=36), nullable=True))
+    op.add_column(
+        "conversations", sa.Column("knowledge_base_id", sa.String(length=36), nullable=True)
+    )
     op.create_foreign_key(
-        "fk_conversations_knowledge_base", "conversations", "knowledge_bases", ["knowledge_base_id"], ["id"], ondelete="RESTRICT"
+        "fk_conversations_knowledge_base",
+        "conversations",
+        "knowledge_bases",
+        ["knowledge_base_id"],
+        ["id"],
+        ondelete="RESTRICT",
     )
     op.execute(
         f"UPDATE conversations SET knowledge_base_id = '{_DEFAULT_SPACE_ID}' "
         "WHERE knowledge_base_id IS NULL"
     )
     op.alter_column("conversations", "knowledge_base_id", nullable=False)
-    op.create_index("ix_conversations_knowledge_base_updated", "conversations", ["knowledge_base_id", "updated_at"])
+    op.create_index(
+        "ix_conversations_knowledge_base_updated",
+        "conversations",
+        ["knowledge_base_id", "updated_at"],
+    )
 
 
 def downgrade() -> None:
@@ -206,7 +268,9 @@ def downgrade() -> None:
     op.drop_constraint("fk_documents_knowledge_base", "documents", type_="foreignkey")
     op.drop_column("documents", "knowledge_base_request_id")
     op.drop_column("documents", "knowledge_base_id")
-    op.drop_index("ix_knowledge_base_request_events_request", table_name="knowledge_base_request_events")
+    op.drop_index(
+        "ix_knowledge_base_request_events_request", table_name="knowledge_base_request_events"
+    )
     op.drop_table("knowledge_base_request_events")
     op.drop_index("ix_knowledge_base_requests_state", table_name="knowledge_base_requests")
     op.drop_index("ix_knowledge_base_requests_requester", table_name="knowledge_base_requests")

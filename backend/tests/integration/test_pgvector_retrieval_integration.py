@@ -14,6 +14,7 @@ from datetime import UTC, datetime, timedelta
 from pathlib import Path
 
 import pytest
+from app.conversations.service import ConversationAccessError, get_patient_conversation
 from app.db.base import Base
 from app.handoff.service import (
     HandoffConflictError,
@@ -26,6 +27,7 @@ from app.ingestion.service import create_pending_review_document
 from app.ingestion.storage import DocumentStorage, ValidatedUpload
 from app.ingestion.types import DocumentFormat
 from app.knowledge_bases.service import (
+    accessible_spaces,
     approve_request,
     begin_review,
     create_request,
@@ -43,6 +45,7 @@ from app.models.domain import (
     HandoffEvent,
     IngestionJob,
     KnowledgeBase,
+    KnowledgeBaseMembership,
     Message,
 )
 from app.models.enums import (
@@ -240,6 +243,139 @@ def _published_space(session: Session, *, owner: User, name: str = "Test space")
     session.add(space)
     session.flush()
     return space
+
+
+def test_accessible_spaces_uses_postgresql_safe_membership_filtering(
+    handoff_session_factory: sessionmaker[Session],
+) -> None:
+    """JSON-backed spaces remain selectable without DISTINCT-on-JSON failures.
+
+    PostgreSQL has no equality operator for ``json``.  This test also proves
+    public spaces with multiple grants are returned exactly once, while a
+    restricted space is visible only through an explicit grant.
+    """
+
+    with handoff_session_factory() as session:
+        owner = _user(session, email="space-owner@example.test", role=UserRole.PATIENT)
+        member = _user(session, email="space-member@example.test", role=UserRole.PATIENT)
+        other_member = _user(
+            session, email="space-other-member@example.test", role=UserRole.PATIENT
+        )
+        outsider = _user(session, email="space-outsider@example.test", role=UserRole.PATIENT)
+
+        public_space = KnowledgeBase(
+            name="Public education",
+            visibility=KnowledgeBaseVisibility.PUBLIC,
+            status=KnowledgeBaseStatus.PUBLISHED,
+            created_by=owner.id,
+            access_rules_json={"audience": "all"},
+        )
+        restricted_space = KnowledgeBase(
+            name="Restricted education",
+            visibility=KnowledgeBaseVisibility.RESTRICTED,
+            status=KnowledgeBaseStatus.PUBLISHED,
+            created_by=owner.id,
+            access_rules_json={"audience": "members"},
+        )
+        _published_space(session, owner=member, name="Owned education")
+        hidden_space = KnowledgeBase(
+            name="Hidden education",
+            visibility=KnowledgeBaseVisibility.RESTRICTED,
+            status=KnowledgeBaseStatus.PUBLISHED,
+            created_by=owner.id,
+        )
+        session.add_all([public_space, restricted_space, hidden_space])
+        session.flush()
+        session.add_all(
+            [
+                KnowledgeBaseMembership(
+                    knowledge_base_id=public_space.id,
+                    user_id=member.id,
+                    created_by=owner.id,
+                ),
+                KnowledgeBaseMembership(
+                    knowledge_base_id=public_space.id,
+                    user_id=other_member.id,
+                    created_by=owner.id,
+                ),
+                KnowledgeBaseMembership(
+                    knowledge_base_id=restricted_space.id,
+                    user_id=member.id,
+                    created_by=owner.id,
+                ),
+            ]
+        )
+        session.commit()
+
+        assert [space.name for space in accessible_spaces(session, user=member)] == [
+            "Owned education",
+            "Public education",
+            "Restricted education",
+        ]
+        assert [space.name for space in accessible_spaces(session, user=outsider)] == [
+            "Public education"
+        ]
+
+
+def test_conversations_are_durable_per_patient_and_knowledge_base(
+    handoff_session_factory: sessionmaker[Session],
+) -> None:
+    """A historic conversation cannot cross a patient or selected-space boundary."""
+
+    with handoff_session_factory() as session:
+        first_patient = _user(session, email="first-patient@example.test", role=UserRole.PATIENT)
+        second_patient = _user(session, email="second-patient@example.test", role=UserRole.PATIENT)
+        first_space = _published_space(session, owner=first_patient, name="First patient space")
+        second_space = _published_space(session, owner=second_patient, name="Second patient space")
+        first_conversation = Conversation(
+            user_id=first_patient.id,
+            knowledge_base_id=first_space.id,
+        )
+        second_conversation = Conversation(
+            user_id=second_patient.id,
+            knowledge_base_id=second_space.id,
+        )
+        follow_up_conversation = Conversation(
+            user_id=first_patient.id,
+            knowledge_base_id=first_space.id,
+        )
+        session.add_all([first_conversation, second_conversation, follow_up_conversation])
+        session.flush()
+        session.add(
+            Message(
+                conversation_id=first_conversation.id,
+                sender_type=SenderType.PATIENT,
+                sender_id=first_patient.id,
+                visibility=MessageVisibility.PATIENT,
+                content="First patient history remains in this conversation only.",
+            )
+        )
+        session.commit()
+
+        assert first_conversation.id != follow_up_conversation.id
+        assert first_conversation.knowledge_base_id == follow_up_conversation.knowledge_base_id
+        assert (
+            get_patient_conversation(
+                session,
+                conversation_id=first_conversation.id,
+                user_id=first_patient.id,
+            ).knowledge_base_id
+            == first_space.id
+        )
+        with pytest.raises(ConversationAccessError):
+            get_patient_conversation(
+                session,
+                conversation_id=first_conversation.id,
+                user_id=second_patient.id,
+            )
+        assert (
+            get_patient_conversation(
+                session,
+                conversation_id=second_conversation.id,
+                user_id=second_patient.id,
+            ).knowledge_base_id
+            == second_space.id
+        )
 
 
 def test_private_request_is_not_indexed_until_approved_and_ready(

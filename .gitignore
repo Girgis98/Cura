@@ -1,5 +1,10 @@
+# Deployment secrets and local overrides. Keep the reviewed template versioned.
 .env
+.env.*
+!.env.example
 **/.env
+**/.env.*
+!**/.env.example
 **/.venv/
 **/__pycache__/
 **/.pytest_cache/
@@ -8,19 +13,23 @@
 **/*.py[cod]
 frontend/node_modules/
 frontend/.next/
+frontend/.next-e2e*/
 frontend/coverage/
-frontend/output/playwright/
+frontend/output/
+frontend/playwright-report/
+frontend/test-results/
 frontend/*.tsbuildinfo
 coverage.xml
 .coverage
+**/coverage.xml
+**/.coverage
+**/htmlcov/
 dist/
 build/
+artifacts/
 traces.jsonl
+.DS_Store
 
-# ignore all documentation files till we have a proper documentation structure
-README.md
-*.md
-**/*.md
-docs/
-docs/**/*.md
-docs/**/*.md
+# Documentation and the synthetic evaluation knowledge base are source assets.
+# Keep them versioned; only generated verification/runtime output is ignored.
+.playwright-cli/

@@ -1,14 +1,20 @@
+"use client";
+
 import Link from "next/link";
 import { Activity, ArrowRight, ShieldCheck } from "lucide-react";
 
+import { useAuth } from "@/components/auth-provider";
+import { PatientHome } from "@/components/patient/patient-home";
+import { AppShell } from "@/components/app-shell";
 import { ThemeToggle } from "@/components/theme-toggle";
 import { Button } from "@/components/ui/button";
+import { isShellV2Enabled } from "@/lib/ui-flags";
 
-export default function HomePage() {
+function MarketingHome() {
   return (
     <main className="relative min-h-screen overflow-hidden px-6 py-16 text-ink sm:py-24">
       <div
-        className="pointer-events-none absolute inset-x-0 top-0 h-[28rem] bg-[radial-gradient(ellipse_at_top,_rgba(13,115,119,0.22),_transparent_60%)] dark:bg-[radial-gradient(ellipse_at_top,_rgba(45,168,172,0.18),_transparent_60%)]"
+        className="pointer-events-none absolute inset-x-0 top-0 h-[28rem] bg-[radial-gradient(ellipse_at_top,_rgba(8,127,115,0.18),_transparent_60%)] dark:bg-[radial-gradient(ellipse_at_top,_rgba(56,185,173,0.16),_transparent_60%)]"
         aria-hidden="true"
       />
       <div className="relative mx-auto flex max-w-3xl justify-end">
@@ -48,4 +54,18 @@ export default function HomePage() {
       </section>
     </main>
   );
+}
+
+export default function HomePage() {
+  const { session } = useAuth();
+
+  if (isShellV2Enabled() && session?.user.role === "patient") {
+    return (
+      <AppShell>
+        <PatientHome />
+      </AppShell>
+    );
+  }
+
+  return <MarketingHome />;
 }

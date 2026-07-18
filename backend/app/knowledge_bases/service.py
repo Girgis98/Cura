@@ -4,7 +4,7 @@ from __future__ import annotations
 
 from datetime import UTC, datetime, timedelta
 
-from sqlalchemy import or_, select
+from sqlalchemy import exists, or_, select
 from sqlalchemy.orm import Session
 
 from app.audit.service import record_audit_event
@@ -85,19 +85,18 @@ def accessible_spaces(session: Session, *, user: User) -> list[KnowledgeBase]:
 
     statement = select(KnowledgeBase).where(KnowledgeBase.status == KnowledgeBaseStatus.PUBLISHED)
     if not is_staff(user):
-        statement = (
-            statement.outerjoin(
-                KnowledgeBaseMembership,
+        membership_exists = exists(
+            select(KnowledgeBaseMembership.id).where(
                 KnowledgeBaseMembership.knowledge_base_id == KnowledgeBase.id,
+                KnowledgeBaseMembership.user_id == user.id,
             )
-            .where(
-                or_(
-                    KnowledgeBase.visibility == KnowledgeBaseVisibility.PUBLIC,
-                    KnowledgeBase.owner_id == user.id,
-                    KnowledgeBaseMembership.user_id == user.id,
-                )
+        )
+        statement = statement.where(
+            or_(
+                KnowledgeBase.visibility == KnowledgeBaseVisibility.PUBLIC,
+                KnowledgeBase.owner_id == user.id,
+                membership_exists,
             )
-            .distinct()
         )
     return list(session.scalars(statement.order_by(KnowledgeBase.name, KnowledgeBase.id)))
 

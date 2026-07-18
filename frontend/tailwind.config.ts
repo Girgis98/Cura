@@ -25,6 +25,10 @@ const config: Config = {
           soft: "rgb(var(--teal-soft) / <alpha-value>)",
           bright: "rgb(var(--teal-bright) / <alpha-value>)"
         },
+        nav: {
+          DEFAULT: "rgb(var(--nav) / <alpha-value>)",
+          muted: "rgb(var(--nav-muted) / <alpha-value>)"
+        },
         surface: {
           DEFAULT: "rgb(var(--surface) / <alpha-value>)",
           muted: "rgb(var(--surface-muted) / <alpha-value>)"
@@ -34,14 +38,14 @@ const config: Config = {
       },
       fontFamily: {
         sans: ["var(--font-sans)", "ui-sans-serif", "system-ui", "sans-serif"],
-        display: ["var(--font-display)", "var(--font-sans)", "ui-sans-serif", "sans-serif"]
+        display: ["var(--font-display)", "Georgia", "Times New Roman", "serif"]
       },
       boxShadow: {
         panel: "var(--shadow-panel)",
         soft: "var(--shadow-soft)"
       },
       borderRadius: {
-        "2xl": "1rem"
+        "2xl": "0.875rem"
       }
     }
   },

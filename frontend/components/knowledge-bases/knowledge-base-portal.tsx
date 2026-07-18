@@ -26,9 +26,9 @@ import { cn } from "@/lib/utils";
 type PortalMode = "available" | "mine" | "requests";
 
 const portalTabs: Array<{ mode: PortalMode; href: string; label: string }> = [
-  { mode: "available", href: "/knowledge-bases", label: "Available" },
-  { mode: "mine", href: "/my-knowledge-bases", label: "Mine" },
-  { mode: "requests", href: "/knowledge-base-requests", label: "Requests" }
+  { mode: "available", href: "/knowledge-bases?filter=available", label: "Available" },
+  { mode: "mine", href: "/knowledge-bases?filter=mine", label: "Mine" },
+  { mode: "requests", href: "/knowledge-bases?filter=requests", label: "Requests" }
 ];
 
 function requestTone(

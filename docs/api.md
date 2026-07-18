@@ -1,0 +1,40 @@
+# API guide
+
+The development server exposes live OpenAPI at `/openapi.json` and interactive documentation at `/docs`. Those generated documents are authoritative for request/response schemas; this guide describes the stable route groups and expected transport behavior.
+
+All API routes below are rooted at `/api/v1` and require a bearer token unless noted otherwise. The API returns a safe `X-Request-ID` and `X-Trace-ID` correlation pair on normal responses.
+
+## Route groups
+
+| Group | Principal | Selected routes |
+| --- | --- | --- |
+| Authentication | anonymous | `POST /auth/login`, `GET /auth/me` |
+| Patient conversations | patient | `GET/POST /conversations` (POST requires `knowledge_base_id`), `GET /conversations/{id}`, `GET /conversations/{id}/messages`, `POST /conversations/{id}/messages`, `POST /conversations/{id}/stop` |
+| Handoff | patient/agent/admin | `POST /conversations/{id}/handoff/request`, `GET /agent/queue`, agent claim/reply/note/return/close routes |
+| Staff spaces | admin/moderator | `GET/POST/PATCH /knowledge-bases`, publish/archive/membership routes, `POST /documents`, document management, and `POST /retrieval/test` |
+| Patient KB requests | patient | `GET /knowledge-bases`, `GET /knowledge-base-requests/mine`, create/patch request, attach pending files, and submit |
+| Request review | admin/moderator/review agent | review queue/detail, bounded parsed pending-file preview, validate/start-review, request-changes/reject; approve is policy-gated for review agents |
+| Provider setup | administrator | catalog, connection test/discovery/CRUD, model profiles, embedding-index rebuild/activation, runtime configuration validation/activation/history/rollback |
+| Operations | anonymous | `GET /health/live`, `GET /health/ready`, `GET /metrics` |
+
+## Streamed chat
+
+`POST /conversations/{id}/messages` returns Server-Sent Events. Client code should parse the event type and JSON `data`, rather than treating the body as a single response. Typical events are:
+
+```text
+message.started
+safety.completed
+retrieval.started
+retrieval.completed
+token.delta
+citation
+message.completed
+handoff.requested
+error
+```
+
+The client may call the stop endpoint with the streaming assistant message ID. A handoff/claim also cancels active in-process streams, but the persistent conversation state is the final ownership check.
+
+## Error contract
+
+Validation failures use `422`; invalid credentials use `401`; forbidden roles/ownership use `403`; missing resources use `404`; stale handoff claims or state changes use `409`; rate limiting uses `429`; and unexpected failures return a generic `500` response. Provider failures are normalized to safe codes and must not include a provider credential or raw provider response.

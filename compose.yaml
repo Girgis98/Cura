@@ -104,14 +104,24 @@ services:
   ollama:
     image: ollama/ollama:latest
     profiles: ["ollama"]
+    # Docker does not expose NVIDIA devices by default, even on GPU hosts.
+    gpus: all
     volumes:
       - ollama_data:/root/.ollama
+    healthcheck:
+      test: ["CMD", "ollama", "list"]
+      interval: 10s
+      timeout: 5s
+      retries: 6
+      start_period: 15s
 
   # Dedicated opt-in local embeddings. It stays internal to the Compose
   # network and uses the requested GTE model by default.
   infinity:
     image: michaelf34/infinity:latest
     profiles: ["local-embeddings"]
+    # Required for INFINITY_DEVICE=cuda to reach the host GPU.
+    gpus: all
     command:
       [
         "v2",
@@ -128,21 +138,44 @@ services:
       ]
     environment:
       HF_TOKEN: ${HF_TOKEN:-}
+      # Standard HTTP download is more reliable than the Xet client on hosts
+      # with restricted/proxied network paths. Operators may override it in
+      # .env only after validating their network supports Xet transfers.
+      HF_HUB_DISABLE_XET: ${HF_HUB_DISABLE_XET:-1}
       INFINITY_ANONYMOUS_USAGE_STATS: "0"
     volumes:
       - infinity_model_cache:/app/.cache
+    healthcheck:
+      test:
+        [
+          "CMD",
+          "python",
+          "-c",
+          "from urllib.request import urlopen; urlopen('http://127.0.0.1:7997/v1/models', timeout=5).read()",
+        ]
+      interval: 15s
+      timeout: 8s
+      retries: 6
+      # First-time local model downloads can be several gigabytes.
+      start_period: 30m
 
   # These services are intentionally opt-in: each model role is isolated so a
   # chat model, embedding model, and cross-encoder do not contend for the same
-  # vLLM process. Configure suitable GPU access for the host before enabling
-  # the profile; no model-service ports are published to the host.
+  # vLLM process. Their conservative reservations leave space for Infinity and
+  # a subsequently selected Ollama model on a shared GPU. No model-service
+  # ports are published to the host.
   vllm-chat:
     image: vllm/vllm-openai:latest
     profiles: ["local-vllm"]
+    gpus: all
     command:
       [
         "--model",
         "${VLLM_CHAT_MODEL:-Qwen/Qwen2.5-1.5B-Instruct}",
+        "--gpu-memory-utilization",
+        "${VLLM_CHAT_GPU_MEMORY_UTILIZATION:-0.32}",
+        "--max-model-len",
+        "${VLLM_CHAT_MAX_MODEL_LEN:-4096}",
         "--host",
         "0.0.0.0",
         "--port",
@@ -150,18 +183,36 @@ services:
       ]
     environment:
       HF_TOKEN: ${HF_TOKEN:-}
+      # Avoid Xet transfer stalls on restricted/proxied networks. The shared
+      # model-cache volume keeps completed HTTP downloads across recreations.
+      HF_HUB_DISABLE_XET: ${HF_HUB_DISABLE_XET:-1}
     volumes:
       - vllm_model_cache:/root/.cache/huggingface
+    healthcheck:
+      test:
+        [
+          "CMD",
+          "python3",
+          "-c",
+          "from urllib.request import urlopen; urlopen('http://127.0.0.1:8000/health', timeout=5).read()",
+        ]
+      interval: 15s
+      timeout: 8s
+      retries: 6
+      start_period: 30m
 
   vllm-embeddings:
     image: vllm/vllm-openai:latest
     profiles: ["local-vllm"]
+    gpus: all
     command:
       [
         "--model",
         "${VLLM_EMBEDDING_MODEL:-BAAI/bge-small-en-v1.5}",
-        "--task",
-        "embed",
+        "--runner",
+        "pooling",
+        "--gpu-memory-utilization",
+        "${VLLM_EMBEDDING_GPU_MEMORY_UTILIZATION:-0.08}",
         "--host",
         "0.0.0.0",
         "--port",
@@ -169,18 +220,34 @@ services:
       ]
     environment:
       HF_TOKEN: ${HF_TOKEN:-}
+      HF_HUB_DISABLE_XET: ${HF_HUB_DISABLE_XET:-1}
     volumes:
       - vllm_model_cache:/root/.cache/huggingface
+    healthcheck:
+      test:
+        [
+          "CMD",
+          "python3",
+          "-c",
+          "from urllib.request import urlopen; urlopen('http://127.0.0.1:8000/health', timeout=5).read()",
+        ]
+      interval: 15s
+      timeout: 8s
+      retries: 6
+      start_period: 30m
 
   vllm-reranker:
     image: vllm/vllm-openai:latest
     profiles: ["local-vllm"]
+    gpus: all
     command:
       [
         "--model",
         "${VLLM_RERANKER_MODEL:-BAAI/bge-reranker-v2-m3}",
-        "--task",
-        "score",
+        "--runner",
+        "pooling",
+        "--gpu-memory-utilization",
+        "${VLLM_RERANKER_GPU_MEMORY_UTILIZATION:-0.11}",
         "--host",
         "0.0.0.0",
         "--port",
@@ -188,8 +255,21 @@ services:
       ]
     environment:
       HF_TOKEN: ${HF_TOKEN:-}
+      HF_HUB_DISABLE_XET: ${HF_HUB_DISABLE_XET:-1}
     volumes:
       - vllm_model_cache:/root/.cache/huggingface
+    healthcheck:
+      test:
+        [
+          "CMD",
+          "python3",
+          "-c",
+          "from urllib.request import urlopen; urlopen('http://127.0.0.1:8000/health', timeout=5).read()",
+        ]
+      interval: 15s
+      timeout: 8s
+      retries: 6
+      start_period: 30m
 
 volumes:
   postgres_data:
