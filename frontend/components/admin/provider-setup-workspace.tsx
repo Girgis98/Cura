@@ -16,6 +16,7 @@ import {
   Layers3,
   LockKeyhole,
   Plus,
+  Power,
   RefreshCw,
   RotateCcw,
   ServerCog,
@@ -404,18 +405,50 @@ export function ProviderSetupWorkspace() {
   }
 
   function profileChoices(role: (typeof providerRoles)[number]) {
-    const choices = profiles.filter((profile) => profile.role === role);
     const configuredId = runtimeProfileIds[role];
+    const choices = profiles.filter(
+      (profile) => profile.role === role && (profile.is_enabled || profile.id === configuredId),
+    );
     if (configuredId && !choices.some((profile) => profile.id === configuredId)) {
       return [
         {
           id: configuredId,
-          name: `Existing profile (${configuredId.slice(0, 8)}…)`
+          name: `Existing profile (${configuredId.slice(0, 8)}…)`,
+          is_enabled: true,
         },
         ...choices
       ];
     }
     return choices;
+  }
+
+  async function toggleProfile(profile: ModelProfile) {
+    if (!accessToken || profile.role !== "reranking") {
+      return;
+    }
+    const enabled = !profile.is_enabled;
+    setWorking(`profile-toggle-${profile.id}`);
+    setError(null);
+    setNotice(null);
+    try {
+      const response = await apiRequest<ModelProfileResponse>(`/model-profiles/${profile.id}`, {
+        method: "PATCH",
+        accessToken,
+        json: { is_enabled: enabled },
+      });
+      setProfiles((current) => current.map((item) => item.id === profile.id ? response.profile : item));
+      if (!enabled && runtimeProfileIds.reranking === profile.id) {
+        setRuntimeProfileIds((current) => ({ ...current, reranking: "" }));
+        setValidation(null);
+        setNotice("Reranking is disabled. Retrieval will use dense/lexical fusion; activate a new runtime version to record the optional stage as off.");
+      } else {
+        setNotice(`${response.profile.name} is now ${enabled ? "enabled" : "disabled"}.`);
+      }
+    } catch (requestError) {
+      setError(isApiError(requestError) ? requestError.message : "Unable to update this model profile.");
+    } finally {
+      setWorking(null);
+    }
   }
 
   async function selectConnection(connection: ProviderConnection) {
@@ -1429,7 +1462,31 @@ export function ProviderSetupWorkspace() {
               {profiles.length > 0 ? (
                 <div className="mt-5 space-y-2">
                   <p className="text-sm font-semibold text-ink">Saved model profiles</p>
-                  {profiles.map((profile) => <p key={profile.id} className="rounded-md bg-mist px-3 py-2 text-sm text-ink-muted">{profile.name} · {titleize(profile.role)} · {profile.provider_model_id}</p>)}
+                  {profiles.map((profile) => (
+                    <div key={profile.id} className="flex flex-wrap items-center justify-between gap-3 rounded-md bg-mist px-3 py-2 text-sm">
+                      <div className="min-w-0">
+                        <p className="font-semibold text-ink">{profile.name}</p>
+                        <p className="mt-1 truncate text-xs text-ink-muted">{titleize(profile.role)} · {profile.provider_model_id}</p>
+                      </div>
+                      <div className="flex items-center gap-2">
+                        <StatusBadge tone={profile.is_enabled ? "positive" : "warning"}>
+                          {profile.is_enabled ? "enabled" : "disabled"}
+                        </StatusBadge>
+                        {profile.role === "reranking" ? (
+                          <Button
+                            type="button"
+                            size="small"
+                            variant="ghost"
+                            onClick={() => void toggleProfile(profile)}
+                            disabled={working !== null}
+                          >
+                            <Power className="mr-1 h-3.5 w-3.5" aria-hidden="true" />
+                            {profile.is_enabled ? "Disable reranker" : "Enable reranker"}
+                          </Button>
+                        ) : null}
+                      </div>
+                    </div>
+                  ))}
                 </div>
               ) : null}
             </CardContent>
@@ -1462,11 +1519,12 @@ export function ProviderSetupWorkspace() {
                   const matchingProfiles = profileChoices(role);
                   return (
                     <label key={role} className="block space-y-1.5 text-sm font-medium text-ink">
-                      {titleize(role)} profile{role === "generation" || role === "embeddings" ? " (required)" : ""}
+                      {titleize(role)} profile{role === "generation" || role === "embeddings" ? " (required)" : " (optional)"}
                       <select className="cura-field" value={runtimeProfileIds[role] ?? ""} onChange={(event) => setRuntimeProfileIds((current) => ({ ...current, [role]: event.target.value }))}>
                         <option value="">Not selected</option>
-                        {matchingProfiles.map((profile) => <option key={profile.id} value={profile.id}>{profile.name}</option>)}
+                        {matchingProfiles.map((profile) => <option key={profile.id} value={profile.id} disabled={!profile.is_enabled}>{profile.name}{profile.is_enabled ? "" : " (disabled)"}</option>)}
                       </select>
+                      {role === "reranking" ? <span className="text-xs font-normal text-ink-muted">Leave this unselected to use dense/lexical fusion without a cross-encoder reranker.</span> : null}
                     </label>
                   );
                 })}

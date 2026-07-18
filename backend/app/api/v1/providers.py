@@ -757,14 +757,48 @@ def update_profile(
     current_user: AdminOnly,
     session: DbSession,
 ) -> ModelProfileResponse:
-    del current_user
     profile = _profile_or_404(session, profile_id)
+    if payload.is_enabled is False and profile.is_enabled:
+        active = current_runtime_configuration(session)
+        if (
+            active is not None
+            and profile.role.value == "generation"
+            and active.generation_profile_id == profile.id
+        ):
+            raise HTTPException(
+                status_code=409,
+                detail="The active generation profile cannot be disabled; activate a replacement first",
+            )
+        if (
+            active is not None
+            and profile.role.value == "embeddings"
+            and active.embedding_profile_id == profile.id
+        ):
+            raise HTTPException(
+                status_code=409,
+                detail="The active embeddings profile cannot be disabled; activate a replacement first",
+            )
+    changed_fields: dict[str, object] = {}
     if payload.name is not None:
-        profile.name = " ".join(payload.name.split())
-    if payload.settings is not None:
+        normalized_name = " ".join(payload.name.split())
+        if normalized_name != profile.name:
+            profile.name = normalized_name
+            changed_fields["name"] = "updated"
+    if payload.settings is not None and payload.settings != profile.settings_json:
         profile.settings_json = payload.settings
-    if payload.is_enabled is not None:
+        changed_fields["settings"] = "updated"
+    if payload.is_enabled is not None and payload.is_enabled != profile.is_enabled:
         profile.is_enabled = payload.is_enabled
+        changed_fields["is_enabled"] = payload.is_enabled
+    if changed_fields:
+        record_audit_event(
+            session,
+            action="model_profile.updated",
+            resource_type="model_profile",
+            resource_id=profile.id,
+            actor_id=current_user.id,
+            metadata={"role": profile.role.value, **changed_fields},
+        )
     try:
         session.commit()
         session.refresh(profile)

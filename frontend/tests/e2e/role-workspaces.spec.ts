@@ -89,6 +89,18 @@ const embeddingProfile = {
   updated_at: "2026-01-01T00:00:00Z"
 };
 
+const rerankingProfile = {
+  id: "profile-reranking-e2e",
+  name: "Optional reranker",
+  role: "reranking",
+  provider_connection_id: "connection-e2e",
+  provider_model_id: "reranker-model",
+  settings: {},
+  is_enabled: true,
+  created_at: "2026-01-01T00:00:00Z",
+  updated_at: "2026-01-01T00:00:00Z"
+};
+
 const activeRuntimeConfiguration = {
   id: "runtime-e2e",
   version: 1,
@@ -715,7 +727,16 @@ async function installApiMocks(page: Page, role: TestRole, options: ApiMockOptio
     if (pathname.endsWith("/model-profiles") && request.method() === "GET") {
       await route.fulfill({
         contentType: "application/json",
-        body: JSON.stringify({ items: [embeddingProfile] })
+        body: JSON.stringify({ items: [embeddingProfile, rerankingProfile] })
+      });
+      return;
+    }
+
+    if (/\/model-profiles\/[^/]+$/.test(pathname) && request.method() === "PATCH") {
+      const payload = request.postDataJSON() as { is_enabled?: boolean };
+      await route.fulfill({
+        contentType: "application/json",
+        body: JSON.stringify({ profile: { ...rerankingProfile, is_enabled: payload.is_enabled ?? true } })
       });
       return;
     }
@@ -951,6 +972,10 @@ test("admin can review provider persistence and an embedding-index lifecycle", a
   await expect(page.getByText("Catalog search found 1 model across 1 framework.", { exact: true })).toBeVisible();
   await expect(page.getByText("GTE Qwen", { exact: true })).toBeVisible();
   await expect(page.getByText("Saved model profiles", { exact: true })).toBeVisible();
+  await expect(page.getByRole("button", { name: "Disable reranker", exact: true })).toBeVisible();
+  await page.getByRole("button", { name: "Disable reranker", exact: true }).click();
+  await expect(page.getByText("Optional reranker is now disabled.", { exact: true })).toBeVisible();
+  await expect(page.getByRole("button", { name: "Enable reranker", exact: true })).toBeVisible();
 
   await page.getByLabel("Connection name").fill("OpenRouter E2E");
   await page.getByLabel("API key").fill("not-a-real-secret");

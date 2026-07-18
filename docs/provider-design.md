@@ -62,7 +62,7 @@ stages:
 | Operating model | Choose **Private local**, **Approved cloud**, or **Controlled hybrid**. | Data-residency intent is explicit; selecting a card does not start containers or silently enable fallback. |
 | Connection | Choose an allowed provider, enter credentials/settings, test, and save. | A backend-owned connection exists with encrypted credentials and a masked presentation. |
 | Models | Discover provider models and validate the capabilities needed by each role. | Models are usable only after an explicit invocation check. |
-| Model roles | Assign separate generation, embeddings, reranking, and safety-classifier profiles. | Runtime responsibilities are independently configurable; the embeddings choice is tied to an index version. |
+| Model roles | Assign separate generation, embeddings, reranking, and safety-classifier profiles; enable or disable the optional reranker without deleting its saved profile. | Runtime responsibilities are independently configurable; the embeddings choice is tied to an index version, while disabled reranking falls back to dense/lexical fusion. |
 | Runtime | Review privacy acknowledgements, validate, and activate an immutable version. | Only a validated configuration can serve new patient requests; the active version is auditable and rollbackable. |
 | Index migration | Rebuild and inspect a candidate embedding index before activation. | Existing retrieval continues using the active index until the candidate passes integrity/readiness checks. |
 

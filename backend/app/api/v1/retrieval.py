@@ -132,11 +132,14 @@ async def retrieval_test(
 
     reranking_reason = None
     if reranking_skipped:
-        reranking_reason = (
-            "not_configured"
-            if runtime is None or runtime.reranking_profile_id is None
-            else "provider_unavailable_or_unsupported"
-        )
+        if runtime is None or runtime.reranking_profile_id is None:
+            reranking_reason = "not_configured"
+        elif reranker_profile is None:
+            reranking_reason = "profile_missing"
+        elif not reranker_profile.is_enabled:
+            reranking_reason = "disabled_by_administrator"
+        else:
+            reranking_reason = "provider_unavailable_or_unsupported"
     index_version = selected_index.version if selected_index is not None else None
     return RetrievalTestResponse(
         index_version=index_version,
