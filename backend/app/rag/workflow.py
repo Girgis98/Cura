@@ -72,7 +72,11 @@ from app.rag.citations import (
     validate_citations,
     validate_inline_citation_coverage,
 )
-from app.rag.evidence import evidence_label
+from app.rag.evidence import (
+    add_limited_evidence_notice,
+    evidence_label,
+    soften_tentative_answer,
+)
 from app.rag.retrieval import get_active_embedding_index, hybrid_retrieve
 from app.rag.stream_registry import StreamRegistry as _StreamRegistry
 from app.rag.stream_registry import stream_registry as _stream_registry
@@ -925,8 +929,15 @@ async def stream_conversation_response(
                         ),
                         citations=[source_id],
                     )
-                inline_citations = validate_inline_citation_coverage(answer, source_candidates)
                 citations = validate_citations(answer, source_candidates)
+                if answer.insufficient_evidence:
+                    softened = soften_tentative_answer(
+                        answer,
+                        citation_source_ids=[citation.source_id for citation in citations],
+                    )
+                    if softened is not None:
+                        answer = softened
+                inline_citations = validate_inline_citation_coverage(answer, source_candidates)
                 citation_span.set_attributes({"cura.selected_chunk_count": len(inline_citations)})
                 citation_span.set_outcome("success")
         except (CitationValidationError, ValueError):
@@ -956,8 +967,15 @@ async def stream_conversation_response(
             try:
                 with application_stage_span("citation.validate") as citation_span:
                     answer = prompting.parse_generated_answer(repaired_raw)
-                    inline_citations = validate_inline_citation_coverage(answer, source_candidates)
                     citations = validate_citations(answer, source_candidates)
+                    if answer.insufficient_evidence:
+                        softened = soften_tentative_answer(
+                            answer,
+                            citation_source_ids=[citation.source_id for citation in citations],
+                        )
+                        if softened is not None:
+                            answer = softened
+                    inline_citations = validate_inline_citation_coverage(answer, source_candidates)
                     citation_span.set_attributes(
                         {"cura.selected_chunk_count": len(inline_citations)}
                     )
@@ -1024,6 +1042,8 @@ async def stream_conversation_response(
             citations_valid=bool(citations) or answer.insufficient_evidence,
             answerable=not answer.insufficient_evidence,
         )
+        if label is EvidenceLabel.LIMITED and not answer.insufficient_evidence:
+            answer = replace(answer, answer=add_limited_evidence_notice(answer.answer))
         pending.content = answer.answer
         pending.status = MessageStatus.COMPLETED
         pending.evidence_label = label

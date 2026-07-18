@@ -7,7 +7,12 @@ from app.rag.citations import (
     assign_source_ids,
     validate_citations,
 )
-from app.rag.evidence import evidence_label
+from app.rag.evidence import (
+    LIMITED_EVIDENCE_NOTICE,
+    add_limited_evidence_notice,
+    evidence_label,
+    soften_tentative_answer,
+)
 from app.rag.fusion import deduplicate_candidates, reciprocal_rank_fusion
 from app.rag.types import GroundedAnswer, RetrievedChunk
 
@@ -105,3 +110,40 @@ def test_evidence_labels_express_support_strength_without_fake_percentages() -> 
         evidence_label(distinct_support, citations_valid=False, answerable=True)
         is EvidenceLabel.INSUFFICIENT
     )
+
+
+def test_tentative_cited_answer_becomes_limited_instead_of_hard_abstention() -> None:
+    answer = soften_tentative_answer(
+        GroundedAnswer(
+            answer="The available guidance suggests this may help.",
+            citations=["S1"],
+            insufficient_evidence=True,
+        ),
+        citation_source_ids=["S1"],
+    )
+
+    assert answer is not None
+    assert answer.insufficient_evidence is False
+    assert "[S1]" in answer.answer
+    assert LIMITED_EVIDENCE_NOTICE in answer.answer
+
+
+def test_explicit_abstention_is_not_softened_even_if_model_adds_a_citation() -> None:
+    answer = soften_tentative_answer(
+        GroundedAnswer(
+            answer="I do not have sufficient information to answer that safely.",
+            citations=["S1"],
+            insufficient_evidence=True,
+        ),
+        citation_source_ids=["S1"],
+    )
+
+    assert answer is None
+
+
+def test_limited_evidence_notice_is_idempotent() -> None:
+    answer = "A limited answer."
+
+    with_notice = add_limited_evidence_notice(answer)
+
+    assert add_limited_evidence_notice(with_notice) == with_notice
