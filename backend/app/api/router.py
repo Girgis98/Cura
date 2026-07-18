@@ -1,0 +1,15 @@
+from fastapi import APIRouter
+
+from app.api.v1 import auth, conversations, documents, health, providers, retrieval, roles
+from app.core.config import get_settings
+
+api_router = APIRouter(prefix=get_settings().api_v1_prefix)
+api_router.include_router(auth.router)
+api_router.include_router(roles.router)
+api_router.include_router(conversations.router)
+api_router.include_router(documents.router)
+api_router.include_router(retrieval.router)
+api_router.include_router(providers.router)
+
+root_router = APIRouter()
+root_router.include_router(health.router)

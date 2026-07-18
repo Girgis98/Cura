@@ -1,0 +1,155 @@
+name: cura
+
+services:
+  storage-init:
+    image: busybox:1.37
+    command: ["sh", "-c", "mkdir -p /data/documents && chown -R 10001:10001 /data"]
+    volumes:
+      - document_data:/data
+
+  postgres:
+    image: pgvector/pgvector:pg16
+    environment:
+      POSTGRES_DB: ${POSTGRES_DB:-cura}
+      POSTGRES_USER: ${POSTGRES_USER:-cura}
+      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:-cura-local-development-only}
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U cura -d cura"]
+      interval: 5s
+      timeout: 5s
+      retries: 10
+      start_period: 5s
+    volumes:
+      - postgres_data:/var/lib/postgresql/data
+
+  backend:
+    build:
+      context: ./backend
+    environment:
+      CURA_ENVIRONMENT: ${CURA_ENVIRONMENT:-development}
+      CURA_DATABASE_URL: postgresql+psycopg://${POSTGRES_USER:-cura}:${POSTGRES_PASSWORD:-cura-local-development-only}@postgres:5432/${POSTGRES_DB:-cura}
+      CURA_JWT_SECRET_KEY: ${CURA_JWT_SECRET_KEY:-}
+      CURA_SEED_DEMO_USERS: ${CURA_SEED_DEMO_USERS:-true}
+      CURA_CORS_ORIGINS: ${CURA_CORS_ORIGINS:-http://localhost:3000,http://127.0.0.1:3000}
+      CURA_ALLOWED_HOSTS: ${CURA_ALLOWED_HOSTS:-localhost,127.0.0.1,backend,testserver}
+      CURA_DOCUMENT_STORAGE_PATH: /data/documents
+      CURA_OTLP_ENDPOINT: ${CURA_OTLP_ENDPOINT:-}
+      CURA_LANGFUSE_ENABLED: ${CURA_LANGFUSE_ENABLED:-false}
+      CURA_LANGFUSE_HOST: ${CURA_LANGFUSE_HOST:-}
+      CURA_LANGFUSE_PUBLIC_KEY: ${CURA_LANGFUSE_PUBLIC_KEY:-}
+      CURA_LANGFUSE_SECRET_KEY: ${CURA_LANGFUSE_SECRET_KEY:-}
+      CURA_LANGFUSE_TIMEOUT_SECONDS: ${CURA_LANGFUSE_TIMEOUT_SECONDS:-5}
+      CURA_LANGFUSE_SAMPLE_RATE: ${CURA_LANGFUSE_SAMPLE_RATE:-1.0}
+    depends_on:
+      postgres:
+        condition: service_healthy
+      storage-init:
+        condition: service_completed_successfully
+    ports:
+      - "127.0.0.1:8000:8000"
+    healthcheck:
+      test: ["CMD", "/app/.venv/bin/python", "-c", "from urllib.request import urlopen; urlopen('http://127.0.0.1:8000/health/ready').read()"]
+      interval: 10s
+      timeout: 5s
+      retries: 10
+      start_period: 20s
+    volumes:
+      - document_data:/data
+
+  worker:
+    build:
+      context: ./backend
+    command: ["run-ingestion-worker"]
+    environment:
+      CURA_ENVIRONMENT: ${CURA_ENVIRONMENT:-development}
+      CURA_DATABASE_URL: postgresql+psycopg://${POSTGRES_USER:-cura}:${POSTGRES_PASSWORD:-cura-local-development-only}@postgres:5432/${POSTGRES_DB:-cura}
+      CURA_RUN_MIGRATIONS: "false"
+      CURA_DOCUMENT_STORAGE_PATH: /data/documents
+      CURA_CREDENTIAL_ENCRYPTION_KEY: ${CURA_CREDENTIAL_ENCRYPTION_KEY:-}
+    depends_on:
+      backend:
+        condition: service_healthy
+    volumes:
+      - document_data:/data
+
+  frontend:
+    build:
+      context: ./frontend
+      args:
+        NEXT_PUBLIC_API_BASE_URL: ${NEXT_PUBLIC_API_BASE_URL:-http://localhost:8000/api/v1}
+    depends_on:
+      backend:
+        condition: service_healthy
+    ports:
+      - "127.0.0.1:3000:3000"
+
+  ollama:
+    image: ollama/ollama:latest
+    profiles: ["ollama"]
+    volumes:
+      - ollama_data:/root/.ollama
+
+  # These services are intentionally opt-in: each model role is isolated so a
+  # chat model, embedding model, and cross-encoder do not contend for the same
+  # vLLM process. Configure suitable GPU access for the host before enabling
+  # the profile; no model-service ports are published to the host.
+  vllm-chat:
+    image: vllm/vllm-openai:latest
+    profiles: ["local-vllm"]
+    command:
+      [
+        "--model",
+        "${VLLM_CHAT_MODEL:-Qwen/Qwen2.5-1.5B-Instruct}",
+        "--host",
+        "0.0.0.0",
+        "--port",
+        "8000"
+      ]
+    environment:
+      HF_TOKEN: ${HF_TOKEN:-}
+    volumes:
+      - vllm_model_cache:/root/.cache/huggingface
+
+  vllm-embeddings:
+    image: vllm/vllm-openai:latest
+    profiles: ["local-vllm"]
+    command:
+      [
+        "--model",
+        "${VLLM_EMBEDDING_MODEL:-BAAI/bge-small-en-v1.5}",
+        "--task",
+        "embed",
+        "--host",
+        "0.0.0.0",
+        "--port",
+        "8000"
+      ]
+    environment:
+      HF_TOKEN: ${HF_TOKEN:-}
+    volumes:
+      - vllm_model_cache:/root/.cache/huggingface
+
+  vllm-reranker:
+    image: vllm/vllm-openai:latest
+    profiles: ["local-vllm"]
+    command:
+      [
+        "--model",
+        "${VLLM_RERANKER_MODEL:-BAAI/bge-reranker-v2-m3}",
+        "--task",
+        "score",
+        "--host",
+        "0.0.0.0",
+        "--port",
+        "8000"
+      ]
+    environment:
+      HF_TOKEN: ${HF_TOKEN:-}
+    volumes:
+      - vllm_model_cache:/root/.cache/huggingface
+
+volumes:
+  postgres_data:
+  document_data:
+  ollama_data:
+  vllm_model_cache:

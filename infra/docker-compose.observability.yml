@@ -1,0 +1,51 @@
+# Opt-in observability overlay. Start it together with the root Compose file:
+# docker compose -f compose.yaml -f infra/docker-compose.observability.yml \
+#   --profile observability up --build
+#
+# The collector has no host-published OTLP ports. Only containers on the Cura
+# Compose network can submit telemetry. Prometheus is bound to loopback for
+# local inspection and should sit behind authenticated ingress if exposed.
+
+services:
+  backend:
+    environment:
+      CURA_OTLP_ENDPOINT: http://otel-collector:4318/v1/traces
+
+  otel-collector:
+    image: otel/opentelemetry-collector-contrib:0.153.0
+    profiles: ["observability"]
+    command: ["--config=/etc/otelcol-contrib/config.yaml"]
+    volumes:
+      - type: bind
+        source: ./infra/otel-collector.yml
+        target: /etc/otelcol-contrib/config.yaml
+        read_only: true
+    expose:
+      - "4317"
+      - "4318"
+      - "8888"
+      - "13133"
+    restart: unless-stopped
+
+  prometheus:
+    image: prom/prometheus:v3.8.1
+    profiles: ["observability"]
+    command:
+      - --config.file=/etc/prometheus/prometheus.yml
+      - --storage.tsdb.path=/prometheus
+      - --web.enable-lifecycle=false
+      - --web.enable-admin-api=false
+    ports:
+      - "127.0.0.1:${CURA_PROMETHEUS_PORT:-9090}:9090"
+    volumes:
+      - type: bind
+        source: ./infra/prometheus.yml
+        target: /etc/prometheus/prometheus.yml
+        read_only: true
+      - type: volume
+        source: prometheus_data
+        target: /prometheus
+    restart: unless-stopped
+
+volumes:
+  prometheus_data:

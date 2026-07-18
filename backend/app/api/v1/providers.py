@@ -1,0 +1,558 @@
+from __future__ import annotations
+
+from typing import Annotated
+
+from fastapi import APIRouter, Depends, HTTPException, Query, status
+from sqlalchemy import select
+from sqlalchemy.exc import IntegrityError
+from sqlalchemy.orm import Session
+
+from app.api.dependencies import require_roles
+from app.core.config import get_settings
+from app.db.session import get_db
+from app.models.domain import (
+    EmbeddingIndex,
+    ModelProfile,
+    ProviderConnection,
+    ProviderModel,
+    RuntimeConfiguration,
+)
+from app.models.enums import SensitiveDataPolicy
+from app.models.user import User, UserRole
+from app.providers import DEFAULT_PROVIDER_REGISTRY, ProviderError
+from app.providers.embedding_indexes import activate_embedding_index, start_embedding_rebuild
+from app.providers.service import (
+    ProviderConfigurationError,
+    _encrypt_credential,
+    activate_runtime_configuration,
+    create_connection,
+    create_model_profile,
+    current_runtime_configuration,
+    discover_models,
+    is_zero_cost_model,
+    model_profile_public,
+    normalize_connection_settings,
+    provider_connection_public,
+    provider_model_public,
+    rollback_runtime_configuration,
+    runtime_public,
+    validate_model,
+    validate_runtime_configuration,
+)
+from app.schemas.providers import (
+    EmbeddingIndexListResponse,
+    EmbeddingIndexPublic,
+    EmbeddingIndexRebuildRequest,
+    EmbeddingIndexResponse,
+    ModelProfileCreate,
+    ModelProfileListResponse,
+    ModelProfilePatch,
+    ModelProfileResponse,
+    ModelValidationResponse,
+    ProviderCatalogEntryPublic,
+    ProviderCatalogResponse,
+    ProviderConnectionCreate,
+    ProviderConnectionListResponse,
+    ProviderConnectionPatch,
+    ProviderConnectionResponse,
+    ProviderConnectionTestRequest,
+    ProviderFormFieldPublic,
+    ProviderModelsResponse,
+    RuntimeConfigurationInput,
+    RuntimeConfigurationListResponse,
+    RuntimeConfigurationResponse,
+    RuntimeConfigurationValidation,
+)
+
+router = APIRouter(tags=["provider administration"])
+_admin_only = require_roles(UserRole.ADMIN)
+AdminOnly = Annotated[User, Depends(_admin_only)]
+DbSession = Annotated[Session, Depends(get_db)]
+
+
+def _connection_or_404(session: Session, connection_id: str) -> ProviderConnection:
+    connection = session.get(ProviderConnection, connection_id)
+    if connection is None:
+        raise HTTPException(status_code=404, detail="Provider connection not found")
+    return connection
+
+
+def _profile_or_404(session: Session, profile_id: str) -> ModelProfile:
+    profile = session.get(ModelProfile, profile_id)
+    if profile is None:
+        raise HTTPException(status_code=404, detail="Model profile not found")
+    return profile
+
+
+def _provider_error(error: Exception) -> HTTPException:
+    if isinstance(error, ProviderError):
+        return HTTPException(
+            status_code=422, detail={"code": error.code.value, "message": str(error)}
+        )
+    return HTTPException(status_code=422, detail="Provider configuration is invalid")
+
+
+def _embedding_index_public(index: EmbeddingIndex) -> EmbeddingIndexPublic:
+    return EmbeddingIndexPublic(
+        id=index.id,
+        version=index.version,
+        provider=index.provider,
+        model=index.model,
+        dimensions=index.dimensions,
+        status=index.status.value,
+        configuration_hash=index.configuration_hash,
+        activated_at=index.activated_at,
+        retired_at=index.retired_at,
+    )
+
+
+def _connection_fields(keys: tuple[str, ...]) -> list[ProviderFormFieldPublic]:
+    labels = {
+        "api_key": "API key",
+        "bearer_token": "Bearer token",
+        "base_url": "Base URL",
+        "endpoint": "Endpoint",
+        "api_version": "API version",
+        "deployment": "Deployment",
+        "application_title": "Application title",
+        "application_url": "Application URL",
+        "account_id": "Account ID",
+        "api_token": "API token",
+    }
+    return [
+        ProviderFormFieldPublic(
+            key=key,
+            label=labels.get(key, key.replace("_", " ").title()),
+            type="password"
+            if key in {"api_key", "bearer_token", "api_token"}
+            else "url"
+            if "url" in key or key == "endpoint"
+            else "text",
+            required=key not in {"base_url", "application_title", "application_url"},
+            secret=key in {"api_key", "bearer_token", "api_token"},
+            help_text=None,
+        )
+        for key in keys
+    ]
+
+
+@router.get("/providers/catalog", response_model=ProviderCatalogResponse)
+def provider_catalog(current_user: AdminOnly) -> ProviderCatalogResponse:
+    del current_user
+    return ProviderCatalogResponse(
+        items=[
+            ProviderCatalogEntryPublic(
+                provider_type=descriptor.provider_type.value,
+                display_name=descriptor.display_name,
+                deployment_modes=["local"] if descriptor.is_local else ["cloud", "hybrid"],
+                access_tier=descriptor.access_tier.value,
+                sensitive_data_policy=descriptor.default_sensitive_data_policy.value,
+                roles=sorted(role.value for role in descriptor.roles),
+                connection_fields=_connection_fields(descriptor.connection_fields),
+            )
+            for descriptor in DEFAULT_PROVIDER_REGISTRY.list()
+        ]
+    )
+
+
+@router.post("/provider-connections/test", response_model=ProviderModelsResponse)
+async def test_provider_connection(
+    payload: ProviderConnectionTestRequest,
+    current_user: AdminOnly,
+    session: DbSession,
+) -> ProviderModelsResponse:
+    try:
+        temporary = create_connection(
+            session,
+            payload=payload,
+            actor=current_user,
+            settings=get_settings(),
+        )
+        models = await discover_models(session, connection=temporary, settings=get_settings())
+    except (ProviderConfigurationError, ProviderError) as error:
+        session.rollback()
+        raise _provider_error(error) from error
+    session.rollback()
+    return ProviderModelsResponse(items=[provider_model_public(model) for model in models])
+
+
+@router.post(
+    "/provider-connections",
+    response_model=ProviderConnectionResponse,
+    status_code=status.HTTP_201_CREATED,
+)
+def create_provider_connection(
+    payload: ProviderConnectionCreate,
+    current_user: AdminOnly,
+    session: DbSession,
+) -> ProviderConnectionResponse:
+    try:
+        connection = create_connection(
+            session, payload=payload, actor=current_user, settings=get_settings()
+        )
+        session.commit()
+        session.refresh(connection)
+    except ProviderConfigurationError as error:
+        session.rollback()
+        raise _provider_error(error) from error
+    except IntegrityError as error:
+        session.rollback()
+        raise HTTPException(
+            status_code=409, detail="A provider connection with that name exists"
+        ) from error
+    return ProviderConnectionResponse(connection=provider_connection_public(connection))
+
+
+@router.get("/provider-connections", response_model=ProviderConnectionListResponse)
+def list_provider_connections(
+    current_user: AdminOnly, session: DbSession
+) -> ProviderConnectionListResponse:
+    del current_user
+    connections = list(
+        session.scalars(select(ProviderConnection).order_by(ProviderConnection.name))
+    )
+    return ProviderConnectionListResponse(
+        items=[provider_connection_public(connection) for connection in connections]
+    )
+
+
+@router.get("/provider-connections/{connection_id}", response_model=ProviderConnectionResponse)
+def read_provider_connection(
+    connection_id: str,
+    current_user: AdminOnly,
+    session: DbSession,
+) -> ProviderConnectionResponse:
+    del current_user
+    return ProviderConnectionResponse(
+        connection=provider_connection_public(_connection_or_404(session, connection_id))
+    )
+
+
+@router.patch("/provider-connections/{connection_id}", response_model=ProviderConnectionResponse)
+def update_provider_connection(
+    connection_id: str,
+    payload: ProviderConnectionPatch,
+    current_user: AdminOnly,
+    session: DbSession,
+) -> ProviderConnectionResponse:
+    connection = _connection_or_404(session, connection_id)
+    if payload.name is not None:
+        connection.name = " ".join(payload.name.split())
+    if payload.base_url is not None:
+        connection.base_url = payload.base_url.strip() or None
+    if payload.credential is not None:
+        try:
+            ciphertext, hint = _encrypt_credential(
+                payload.credential.get_secret_value(), settings=get_settings()
+            )
+        except ProviderConfigurationError as error:
+            raise _provider_error(error) from error
+        connection.credential_ciphertext = ciphertext
+        connection.secret_hint = hint
+    if payload.connection_settings is not None:
+        try:
+            normalized_settings, endpoint = normalize_connection_settings(
+                connection.provider_type, payload.connection_settings
+            )
+        except ProviderConfigurationError as error:
+            raise _provider_error(error) from error
+        connection.connection_settings_json = {
+            key: value for key, value in normalized_settings.items()
+        }
+        if endpoint is not None and payload.base_url is None:
+            connection.base_url = endpoint
+    if payload.sensitive_data_policy is not None:
+        try:
+            proposed_policy = SensitiveDataPolicy(payload.sensitive_data_policy)
+        except ValueError as error:
+            raise HTTPException(
+                status_code=422, detail="The sensitive-data policy is invalid"
+            ) from error
+        if proposed_policy is SensitiveDataPolicy.APPROVED and not payload.privacy_acknowledged:
+            raise HTTPException(
+                status_code=422, detail="Explicit privacy acknowledgement is required"
+            )
+        connection.sensitive_data_policy = proposed_policy
+    if payload.allow_local_to_cloud_fallback is not None:
+        if payload.allow_local_to_cloud_fallback and not payload.privacy_acknowledged:
+            raise HTTPException(
+                status_code=422, detail="Explicit privacy acknowledgement is required"
+            )
+        connection.allow_local_to_cloud_fallback = payload.allow_local_to_cloud_fallback
+    try:
+        session.commit()
+        session.refresh(connection)
+    except IntegrityError as error:
+        session.rollback()
+        raise HTTPException(
+            status_code=409, detail="A provider connection with that name exists"
+        ) from error
+    return ProviderConnectionResponse(connection=provider_connection_public(connection))
+
+
+@router.delete("/provider-connections/{connection_id}", status_code=status.HTTP_204_NO_CONTENT)
+def delete_provider_connection(
+    connection_id: str, current_user: AdminOnly, session: DbSession
+) -> None:
+    del current_user
+    connection = _connection_or_404(session, connection_id)
+    session.delete(connection)
+    try:
+        session.commit()
+    except IntegrityError as error:
+        session.rollback()
+        raise HTTPException(
+            status_code=409, detail="The provider connection is referenced by a profile"
+        ) from error
+
+
+@router.post(
+    "/provider-connections/{connection_id}/discover-models", response_model=ProviderModelsResponse
+)
+async def discover_connection_models(
+    connection_id: str,
+    current_user: AdminOnly,
+    session: DbSession,
+) -> ProviderModelsResponse:
+    del current_user
+    connection = _connection_or_404(session, connection_id)
+    try:
+        models = await discover_models(session, connection=connection, settings=get_settings())
+        session.commit()
+    except ProviderError as error:
+        session.rollback()
+        raise _provider_error(error) from error
+    return ProviderModelsResponse(items=[provider_model_public(model) for model in models])
+
+
+@router.get("/provider-connections/{connection_id}/models", response_model=ProviderModelsResponse)
+def list_connection_models(
+    connection_id: str,
+    current_user: AdminOnly,
+    session: DbSession,
+    zero_price_only: bool = Query(default=False),
+) -> ProviderModelsResponse:
+    del current_user
+    _connection_or_404(session, connection_id)
+    models = list(
+        session.scalars(
+            select(ProviderModel)
+            .where(ProviderModel.provider_connection_id == connection_id)
+            .order_by(ProviderModel.display_name)
+        )
+    )
+    if zero_price_only:
+        models = [model for model in models if is_zero_cost_model(model)]
+    return ProviderModelsResponse(items=[provider_model_public(model) for model in models])
+
+
+@router.post(
+    "/provider-connections/{connection_id}/models/{model_id}/validate",
+    response_model=ModelValidationResponse,
+)
+async def validate_connection_model(
+    connection_id: str,
+    model_id: str,
+    current_user: AdminOnly,
+    session: DbSession,
+) -> ModelValidationResponse:
+    del current_user
+    connection = _connection_or_404(session, connection_id)
+    try:
+        model = await validate_model(
+            session, connection=connection, model_id=model_id, settings=get_settings()
+        )
+        session.commit()
+    except ProviderError as error:
+        session.rollback()
+        raise _provider_error(error) from error
+    return ModelValidationResponse(model=provider_model_public(model))
+
+
+@router.post(
+    "/model-profiles", response_model=ModelProfileResponse, status_code=status.HTTP_201_CREATED
+)
+def create_profile(
+    payload: ModelProfileCreate,
+    current_user: AdminOnly,
+    session: DbSession,
+) -> ModelProfileResponse:
+    try:
+        profile = create_model_profile(session, payload=payload, actor=current_user)
+        session.commit()
+        session.refresh(profile)
+    except ProviderConfigurationError as error:
+        session.rollback()
+        raise _provider_error(error) from error
+    except IntegrityError as error:
+        session.rollback()
+        raise HTTPException(
+            status_code=409, detail="A model profile with that name exists"
+        ) from error
+    return ModelProfileResponse(profile=model_profile_public(profile))
+
+
+@router.get("/model-profiles", response_model=ModelProfileListResponse)
+def list_model_profiles(current_user: AdminOnly, session: DbSession) -> ModelProfileListResponse:
+    del current_user
+    profiles = list(session.scalars(select(ModelProfile).order_by(ModelProfile.name)))
+    return ModelProfileListResponse(items=[model_profile_public(profile) for profile in profiles])
+
+
+@router.post(
+    "/embedding-indexes/rebuild",
+    response_model=EmbeddingIndexResponse,
+    status_code=status.HTTP_202_ACCEPTED,
+)
+def rebuild_embedding_index(
+    payload: EmbeddingIndexRebuildRequest,
+    current_user: AdminOnly,
+    session: DbSession,
+) -> EmbeddingIndexResponse:
+    try:
+        index = start_embedding_rebuild(
+            session,
+            embedding_profile_id=payload.embedding_profile_id,
+            dimensions=payload.dimensions,
+            actor=current_user,
+        )
+        session.commit()
+        session.refresh(index)
+    except ProviderConfigurationError as error:
+        session.rollback()
+        raise _provider_error(error) from error
+    return EmbeddingIndexResponse(index=_embedding_index_public(index))
+
+
+@router.get("/embedding-indexes", response_model=EmbeddingIndexListResponse)
+def list_embedding_indexes(
+    current_user: AdminOnly, session: DbSession
+) -> EmbeddingIndexListResponse:
+    del current_user
+    indexes = list(session.scalars(select(EmbeddingIndex).order_by(EmbeddingIndex.version.desc())))
+    return EmbeddingIndexListResponse(items=[_embedding_index_public(index) for index in indexes])
+
+
+@router.post("/embedding-indexes/{version}/activate", response_model=EmbeddingIndexResponse)
+def activate_embedding_index_route(
+    version: int,
+    current_user: AdminOnly,
+    session: DbSession,
+) -> EmbeddingIndexResponse:
+    try:
+        index = activate_embedding_index(session, version=version, actor=current_user)
+        session.commit()
+        session.refresh(index)
+    except ProviderConfigurationError as error:
+        session.rollback()
+        raise _provider_error(error) from error
+    return EmbeddingIndexResponse(index=_embedding_index_public(index))
+
+
+@router.patch("/model-profiles/{profile_id}", response_model=ModelProfileResponse)
+def update_profile(
+    profile_id: str,
+    payload: ModelProfilePatch,
+    current_user: AdminOnly,
+    session: DbSession,
+) -> ModelProfileResponse:
+    del current_user
+    profile = _profile_or_404(session, profile_id)
+    if payload.name is not None:
+        profile.name = " ".join(payload.name.split())
+    if payload.settings is not None:
+        profile.settings_json = payload.settings
+    if payload.is_enabled is not None:
+        profile.is_enabled = payload.is_enabled
+    try:
+        session.commit()
+        session.refresh(profile)
+    except IntegrityError as error:
+        session.rollback()
+        raise HTTPException(
+            status_code=409, detail="A model profile with that name exists"
+        ) from error
+    return ModelProfileResponse(profile=model_profile_public(profile))
+
+
+@router.delete("/model-profiles/{profile_id}", status_code=status.HTTP_204_NO_CONTENT)
+def delete_profile(profile_id: str, current_user: AdminOnly, session: DbSession) -> None:
+    del current_user
+    profile = _profile_or_404(session, profile_id)
+    session.delete(profile)
+    try:
+        session.commit()
+    except IntegrityError as error:
+        session.rollback()
+        raise HTTPException(
+            status_code=409, detail="The model profile is referenced by a configuration"
+        ) from error
+
+
+@router.get("/runtime-configurations/current", response_model=RuntimeConfigurationResponse)
+def read_current_runtime_configuration(
+    current_user: AdminOnly,
+    session: DbSession,
+) -> RuntimeConfigurationResponse:
+    del current_user
+    config = current_runtime_configuration(session)
+    return RuntimeConfigurationResponse(
+        configuration=runtime_public(session, config) if config else None
+    )
+
+
+@router.post("/runtime-configurations/validate", response_model=RuntimeConfigurationValidation)
+def validate_runtime(
+    payload: RuntimeConfigurationInput,
+    current_user: AdminOnly,
+    session: DbSession,
+) -> RuntimeConfigurationValidation:
+    del current_user
+    return validate_runtime_configuration(session, payload=payload)
+
+
+@router.post("/runtime-configurations/activate", response_model=RuntimeConfigurationResponse)
+def activate_runtime(
+    payload: RuntimeConfigurationInput,
+    current_user: AdminOnly,
+    session: DbSession,
+) -> RuntimeConfigurationResponse:
+    try:
+        config = activate_runtime_configuration(session, payload=payload, actor=current_user)
+        session.commit()
+        session.refresh(config)
+    except ProviderConfigurationError as error:
+        session.rollback()
+        raise _provider_error(error) from error
+    return RuntimeConfigurationResponse(configuration=runtime_public(session, config))
+
+
+@router.get("/runtime-configurations/history", response_model=RuntimeConfigurationListResponse)
+def runtime_history(
+    current_user: AdminOnly, session: DbSession
+) -> RuntimeConfigurationListResponse:
+    del current_user
+    configs = list(
+        session.scalars(select(RuntimeConfiguration).order_by(RuntimeConfiguration.version.desc()))
+    )
+    return RuntimeConfigurationListResponse(
+        items=[runtime_public(session, config) for config in configs]
+    )
+
+
+@router.post(
+    "/runtime-configurations/{version}/rollback", response_model=RuntimeConfigurationResponse
+)
+def rollback_runtime(
+    version: int,
+    current_user: AdminOnly,
+    session: DbSession,
+) -> RuntimeConfigurationResponse:
+    try:
+        config = rollback_runtime_configuration(session, version=version, actor=current_user)
+        session.commit()
+        session.refresh(config)
+    except ProviderConfigurationError as error:
+        session.rollback()
+        raise _provider_error(error) from error
+    return RuntimeConfigurationResponse(configuration=runtime_public(session, config))

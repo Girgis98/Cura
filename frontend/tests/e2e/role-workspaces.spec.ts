@@ -1,0 +1,331 @@
+import { expect, test, type Page } from "@playwright/test";
+
+type TestRole = "patient" | "agent" | "admin";
+
+const users: Record<TestRole, { id: string; email: string; display_name: string; role: TestRole }> = {
+  patient: {
+    id: "patient-e2e",
+    email: "patient@cura.example.com",
+    display_name: "Pat Demo",
+    role: "patient"
+  },
+  agent: {
+    id: "agent-e2e",
+    email: "agent@cura.example.com",
+    display_name: "Ari Representative",
+    role: "agent"
+  },
+  admin: {
+    id: "admin-e2e",
+    email: "admin@cura.example.com",
+    display_name: "Ada Admin",
+    role: "admin"
+  }
+};
+
+const providerCatalog = {
+  items: [
+    {
+      provider_type: "openrouter",
+      display_name: "OpenRouter",
+      deployment_modes: ["cloud", "hybrid"],
+      access_tier: "unknown",
+      sensitive_data_policy: "unreviewed",
+      roles: ["generation", "embeddings", "reranking"],
+      connection_fields: [
+        {
+          key: "api_key",
+          label: "API key",
+          type: "text",
+          required: true,
+          help_text: null,
+          secret: true,
+          default_value: null
+        },
+        {
+          key: "application_title",
+          label: "Application title",
+          type: "text",
+          required: false,
+          help_text: null,
+          secret: false,
+          default_value: null
+        },
+        {
+          key: "application_url",
+          label: "Application URL",
+          type: "url",
+          required: false,
+          help_text: null,
+          secret: false,
+          default_value: null
+        }
+      ]
+    }
+  ]
+};
+
+const embeddingProfile = {
+  id: "profile-embedding-e2e",
+  name: "Local embeddings",
+  role: "embeddings",
+  provider_connection_id: "connection-e2e",
+  provider_model_id: "text-embedding-3-small",
+  settings: {},
+  is_enabled: true,
+  created_at: "2026-01-01T00:00:00Z",
+  updated_at: "2026-01-01T00:00:00Z"
+};
+
+const activeRuntimeConfiguration = {
+  id: "runtime-e2e",
+  version: 1,
+  deployment_mode: "cloud",
+  generation_profile_id: null,
+  embedding_profile_id: embeddingProfile.id,
+  reranking_profile_id: null,
+  safety_profile_id: null,
+  context_leaves_private_environment: true,
+  local_to_cloud_fallback_allowed: false,
+  embedding_index_status: "active",
+  activated_at: "2026-01-01T00:00:00Z",
+  retired_at: null
+};
+
+const readyEmbeddingIndex = {
+  id: "index-e2e",
+  version: 2,
+  provider: "openai",
+  model: "text-embedding-3-small",
+  dimensions: 1536,
+  status: "ready",
+  configuration_hash: "e2e-hash",
+  activated_at: null,
+  retired_at: null
+};
+
+async function installApiMocks(page: Page, role: TestRole) {
+  const user = users[role];
+
+  await page.route("**/api/v1/**", async (route) => {
+    const request = route.request();
+    const pathname = new URL(request.url()).pathname;
+
+    if (pathname.endsWith("/auth/login") && request.method() === "POST") {
+      const requestBody = request.postDataJSON() as { email?: string } | null;
+      if (requestBody?.email !== user.email) {
+        await route.fulfill({
+          status: 401,
+          contentType: "application/json",
+          body: JSON.stringify({ detail: "Invalid credentials" })
+        });
+        return;
+      }
+
+      await route.fulfill({
+        contentType: "application/json",
+        body: JSON.stringify({
+          access_token: `e2e-${role}-token`,
+          token_type: "bearer",
+          expires_in: 3_600,
+          user: {
+            ...user,
+            status: "active",
+            created_at: "2026-01-01T00:00:00Z"
+          }
+        })
+      });
+      return;
+    }
+
+    if (pathname.endsWith("/auth/me")) {
+      await route.fulfill({
+        contentType: "application/json",
+        body: JSON.stringify({
+          ...user,
+          status: "active",
+          created_at: "2026-01-01T00:00:00Z"
+        })
+      });
+      return;
+    }
+
+    if (pathname.endsWith("/agent/queue")) {
+      await route.fulfill({
+        contentType: "application/json",
+        body: JSON.stringify({ items: [], next_cursor: null })
+      });
+      return;
+    }
+
+    if (pathname.endsWith("/providers/catalog")) {
+      await route.fulfill({
+        contentType: "application/json",
+        body: JSON.stringify(providerCatalog)
+      });
+      return;
+    }
+
+    if (pathname.endsWith("/provider-connections") && request.method() === "GET") {
+      await route.fulfill({
+        contentType: "application/json",
+        body: JSON.stringify({ items: [] })
+      });
+      return;
+    }
+
+    if (pathname.endsWith("/provider-connections") && request.method() === "POST") {
+      await route.fulfill({
+        status: 201,
+        contentType: "application/json",
+        body: JSON.stringify({
+          connection: {
+            id: "connection-e2e",
+            name: "OpenRouter E2E",
+            provider_type: "openrouter",
+            deployment_mode: "cloud",
+            base_url: null,
+            connection_settings: {
+              application_title: "Cura e2e",
+              application_url: "https://e2e.example"
+            },
+            secret_hint: "••••e2e",
+            status: "valid",
+            sensitive_data_policy: "unreviewed",
+            access_tier: "unknown",
+            last_validated_at: null,
+            last_error_code: null,
+            created_at: "2026-01-01T00:00:00Z",
+            updated_at: "2026-01-01T00:00:00Z"
+          }
+        })
+      });
+      return;
+    }
+
+    if (/\/provider-connections\/[^/]+\/models$/.test(pathname)) {
+      await route.fulfill({
+        contentType: "application/json",
+        body: JSON.stringify({ items: [] })
+      });
+      return;
+    }
+
+    if (pathname.endsWith("/runtime-configurations/current")) {
+      await route.fulfill({
+        contentType: "application/json",
+        body: JSON.stringify({ configuration: activeRuntimeConfiguration })
+      });
+      return;
+    }
+
+    if (pathname.endsWith("/runtime-configurations/history")) {
+      await route.fulfill({
+        contentType: "application/json",
+        body: JSON.stringify({ items: [activeRuntimeConfiguration] })
+      });
+      return;
+    }
+
+    if (pathname.endsWith("/model-profiles") && request.method() === "GET") {
+      await route.fulfill({
+        contentType: "application/json",
+        body: JSON.stringify({ items: [embeddingProfile] })
+      });
+      return;
+    }
+
+    if (pathname.endsWith("/embedding-indexes")) {
+      await route.fulfill({
+        contentType: "application/json",
+        body: JSON.stringify({ items: [readyEmbeddingIndex] })
+      });
+      return;
+    }
+
+    await route.fulfill({
+      status: 404,
+      contentType: "application/json",
+      body: JSON.stringify({ detail: "Unexpected API request in frontend smoke test" })
+    });
+  });
+}
+
+async function signIn(page: Page, role: TestRole) {
+  const user = users[role];
+  await page.goto("/login");
+  await page.getByLabel("Email").fill(user.email);
+  await page.getByLabel("Password").fill("demo-password-2026");
+  await page.getByRole("button", { name: "Sign in" }).click();
+}
+
+test("patient can sign in and render the chat workspace", async ({ page }) => {
+  await installApiMocks(page, "patient");
+  await signIn(page, "patient");
+
+  await expect(page).toHaveURL(/\/chat$/);
+  await expect(page.getByRole("heading", { name: "Cura health information assistant" })).toBeVisible();
+  await expect(page.getByText("Patient chat", { exact: true })).toBeVisible();
+  await expect(page.getByText("This assistant provides general health information", { exact: false })).toBeVisible();
+});
+
+test("agent can sign in and render the escalation console", async ({ page }) => {
+  await installApiMocks(page, "agent");
+  await signIn(page, "agent");
+
+  await expect(page).toHaveURL(/\/agent$/);
+  await expect(page.getByRole("heading", { name: "Escalation console" })).toBeVisible();
+  await expect(page.getByText("No conversations are awaiting claim.")).toBeVisible();
+  await expect(page.getByText("Agent console", { exact: true })).toBeVisible();
+  await expect(page.getByText("Patient chat", { exact: true })).toHaveCount(0);
+});
+
+test("admin can sign in and render administration", async ({ page }) => {
+  await installApiMocks(page, "admin");
+  await signIn(page, "admin");
+
+  await expect(page).toHaveURL(/\/admin$/);
+  await expect(page.getByRole("heading", { name: "Foundation administration is ready" })).toBeVisible();
+  await expect(page.getByRole("link", { name: "Open knowledge base" })).toBeVisible();
+  await expect(page.getByText("Provider setup", { exact: true })).toBeVisible();
+  await expect(page.getByText("Patient chat", { exact: true })).toHaveCount(0);
+});
+
+test("admin can review provider persistence and an embedding-index lifecycle", async ({ page }) => {
+  await installApiMocks(page, "admin");
+  await signIn(page, "admin");
+  await page.getByRole("link", { name: "Open provider setup" }).click();
+
+  await expect(page).toHaveURL(/\/admin\/setup\/providers$/);
+  await expect(page.getByRole("heading", { name: "Configure generation and retrieval roles" })).toBeVisible();
+  await expect(page.getByText("Embedding index migration", { exact: true })).toBeVisible();
+  await expect(page.getByText("Index v2 · text-embedding-3-small", { exact: true })).toBeVisible();
+  await expect(page.getByRole("button", { name: "Activate", exact: true })).toBeVisible();
+  await expect(page.getByText("Saved model profiles", { exact: true })).toBeVisible();
+
+  await page.getByLabel("Connection name").fill("OpenRouter E2E");
+  await page.getByLabel("API key").fill("not-a-real-secret");
+  await page.getByLabel("Application title (optional)").fill("Cura e2e");
+  await page.getByLabel("Application URL (optional)").fill("https://e2e.example");
+
+  const saveRequest = page.waitForRequest(
+    (request) =>
+      new URL(request.url()).pathname.endsWith("/provider-connections") &&
+      request.method() === "POST"
+  );
+  await page.getByRole("button", { name: "Save connection" }).click();
+  const request = await saveRequest;
+  const payload = request.postDataJSON() as Record<string, unknown>;
+
+  expect(payload).toMatchObject({
+    name: "OpenRouter E2E",
+    provider_type: "openrouter",
+    credential: "not-a-real-secret",
+    connection_settings: {
+      application_title: "Cura e2e",
+      application_url: "https://e2e.example"
+    }
+  });
+  expect(payload.connection_settings).not.toHaveProperty("api_key");
+  await expect(page.getByText("Provider connection saved.", { exact: false })).toBeVisible();
+});

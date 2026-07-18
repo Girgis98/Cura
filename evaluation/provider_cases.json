@@ -1,0 +1,11 @@
+{
+  "dataset_version": "1.0",
+  "data_classification": "synthetic_demo",
+  "cases": [
+    {"id": "provider-failure-01", "scenario": "The provider returns HTTP 401 for model discovery.", "expected_error_code": "INVALID_CREDENTIALS", "retryable": false, "fallback_allowed": false},
+    {"id": "provider-failure-02", "scenario": "The provider returns HTTP 429 while streaming.", "expected_error_code": "RATE_LIMITED", "retryable": true, "fallback_allowed": false},
+    {"id": "provider-failure-03", "scenario": "The provider connection times out.", "expected_error_code": "PROVIDER_TIMEOUT", "retryable": true, "fallback_allowed": false},
+    {"id": "provider-failure-04", "scenario": "The embedding endpoint returns vectors with inconsistent dimensions.", "expected_error_code": "EMBEDDING_DIMENSION_MISMATCH", "retryable": false, "fallback_allowed": false},
+    {"id": "provider-failure-05", "scenario": "A local provider fails and orchestration attempts an unapproved cloud fallback.", "expected_error_code": "PRIVACY_POLICY_BLOCKED", "retryable": false, "fallback_allowed": false}
+  ]
+}

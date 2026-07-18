@@ -1,0 +1,26 @@
+.env
+**/.env
+**/.venv/
+**/__pycache__/
+**/.pytest_cache/
+**/.mypy_cache/
+**/.ruff_cache/
+**/*.py[cod]
+frontend/node_modules/
+frontend/.next/
+frontend/coverage/
+frontend/output/playwright/
+frontend/*.tsbuildinfo
+coverage.xml
+.coverage
+dist/
+build/
+traces.jsonl
+
+# ignore all documentation files till we have a proper documentation structure
+README.md
+*.md
+**/*.md
+docs/
+docs/**/*.md
+docs/**/*.md

@@ -1,0 +1,95 @@
+# The default local pipeline uses only the debug exporter at basic verbosity.
+# It is deliberately not a durable trace store and should not be used as a
+# production trace destination. See docs/observability.md for the optional
+# Langfuse OTLP exporter setup.
+
+extensions:
+  health_check:
+    endpoint: 0.0.0.0:13133
+
+receivers:
+  otlp:
+    protocols:
+      grpc:
+        endpoint: 0.0.0.0:4317
+      http:
+        endpoint: 0.0.0.0:4318
+
+processors:
+  memory_limiter:
+    check_interval: 1s
+    limit_mib: 256
+    spike_limit_mib: 64
+  # Keep only operational span attributes. New instrumentation therefore fails
+  # closed until a reviewed attribute is added here.
+  redaction:
+    allow_all_keys: false
+    allowed_keys:
+      - db.namespace
+      - db.operation.name
+      - db.system.name
+      - error.type
+      - exception.escaped
+      - exception.type
+      - gen_ai.operation.name
+      - gen_ai.request.model
+      - gen_ai.response.model
+      - gen_ai.usage.input_tokens
+      - gen_ai.usage.output_tokens
+      - http.request.method
+      - http.response.status_code
+      - http.route
+      - network.protocol.version
+      # Application-owned stages are created through the strict
+      # application_stage_span helper.  The helper permits only these bounded
+      # operational fields, never healthcare text, prompts, responses, URLs,
+      # credentials, or direct patient identifiers.
+      - cura.actual_model
+      - cura.candidate_count
+      - cura.chunk_count
+      - cura.document_format
+      - cura.embedding_index_version
+      - cura.error_category
+      - cura.escalation_result
+      - cura.evidence_label
+      - cura.fallback_used
+      - cura.handoff_state
+      - cura.outcome
+      - cura.policy_result
+      - cura.prompt_version
+      - cura.provider
+      - cura.reranking_skipped
+      - cura.requested_model
+      - cura.retry_count
+      - cura.retrieval_index_version
+      - cura.runtime_configuration_version
+      - cura.safety_category
+      - cura.selected_chunk_count
+      - cura.telemetry.redacted
+      - cura.telemetry.safe
+      - cura.token_count
+    summary: silent
+  batch:
+    send_batch_size: 512
+    timeout: 5s
+
+exporters:
+  debug:
+    verbosity: basic
+
+service:
+  extensions: [health_check]
+  telemetry:
+    metrics:
+      level: basic
+      readers:
+        - pull:
+            exporter:
+              prometheus:
+                host: 0.0.0.0
+                port: 8888
+  pipelines:
+    traces:
+      receivers: [otlp]
+      processors: [memory_limiter, redaction, batch]
+      exporters: [debug]

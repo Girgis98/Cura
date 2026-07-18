@@ -1,0 +1,444 @@
+"""Opt-in Testcontainers coverage for PostgreSQL full-text and vector primitives.
+
+Run locally or in CI with ``CURA_RUN_TESTCONTAINERS=1``.  The default unit test
+suite deliberately skips it so a developer does not need Docker merely to run
+pure-module checks.
+"""
+
+from __future__ import annotations
+
+import asyncio
+import os
+import shutil
+
+import pytest
+from app.db.base import Base
+from app.handoff.service import (
+    HandoffConflictError,
+    claim_conversation,
+    create_agent_message,
+    request_handoff,
+    return_to_ai,
+)
+from app.models.domain import (
+    ChunkEmbedding,
+    Conversation,
+    Document,
+    DocumentChunk,
+    EmbeddingIndex,
+    HandoffEvent,
+    Message,
+)
+from app.models.enums import (
+    ConversationState,
+    DocumentStatus,
+    EmbeddingIndexStatus,
+    MessageVisibility,
+    SenderType,
+)
+from app.models.user import User, UserRole
+from app.rag.retrieval import dense_retrieve, hybrid_retrieve, lexical_retrieve
+from app.rag.types import RetrievalScope
+from app.rag.workflow import stream_conversation_response
+from sqlalchemy import create_engine, text
+from sqlalchemy.orm import Session, sessionmaker
+from testcontainers.postgres import PostgresContainer
+
+if os.environ.get("CURA_RUN_TESTCONTAINERS") != "1" or shutil.which("docker") is None:
+    pytest.skip(
+        "set CURA_RUN_TESTCONTAINERS=1 with Docker available to run pgvector integration coverage",
+        allow_module_level=True,
+    )
+
+
+def test_pgvector_and_postgresql_fts_support_hybrid_retrieval_primitives() -> None:
+    with PostgresContainer("pgvector/pgvector:pg16") as postgres:
+        connection_url = postgres.get_connection_url().replace(
+            "postgresql+psycopg2", "postgresql+psycopg"
+        )
+        engine = create_engine(connection_url)
+        try:
+            with engine.begin() as connection:
+                connection.execute(text("CREATE EXTENSION IF NOT EXISTS vector"))
+                connection.execute(
+                    text(
+                        """
+                        CREATE TABLE evaluation_documents (
+                            id integer PRIMARY KEY,
+                            content text NOT NULL,
+                            embedding vector(3) NOT NULL,
+                            search_vector tsvector GENERATED ALWAYS AS
+                                (to_tsvector('english', content)) STORED
+                        )
+                        """
+                    )
+                )
+                connection.execute(
+                    text(
+                        "CREATE INDEX evaluation_documents_search_idx "
+                        "ON evaluation_documents USING gin (search_vector)"
+                    )
+                )
+                connection.execute(
+                    text(
+                        """
+                        INSERT INTO evaluation_documents (id, content, embedding)
+                        VALUES
+                            (1, 'beta blocker education', '[1, 0, 0]'),
+                            (2, 'privacy contact details', '[0, 1, 0]')
+                        """
+                    )
+                )
+
+                dense_id = connection.scalar(
+                    text(
+                        "SELECT id FROM evaluation_documents "
+                        "ORDER BY embedding <=> CAST('[1, 0, 0]' AS vector) LIMIT 1"
+                    )
+                )
+                lexical_ids = connection.scalars(
+                    text(
+                        """
+                        SELECT id
+                        FROM evaluation_documents
+                        WHERE search_vector @@ websearch_to_tsquery('english', 'beta blocker')
+                        ORDER BY ts_rank_cd(
+                            search_vector,
+                            websearch_to_tsquery('english', 'beta blocker')
+                        ) DESC
+                        """
+                    )
+                ).all()
+        finally:
+            engine.dispose()
+
+    assert dense_id == 1
+    assert lexical_ids == [1]
+
+
+@pytest.fixture()
+def handoff_session_factory() -> sessionmaker[Session]:
+    """Create the real PostgreSQL schema needed by raw SQL handoff transitions."""
+
+    with PostgresContainer("pgvector/pgvector:pg16") as postgres:
+        connection_url = postgres.get_connection_url().replace(
+            "postgresql+psycopg2", "postgresql+psycopg"
+        )
+        engine = create_engine(connection_url)
+        with engine.begin() as connection:
+            connection.execute(text("CREATE EXTENSION IF NOT EXISTS vector"))
+        Base.metadata.create_all(engine)
+        # ``search_vector`` is a PostgreSQL generated column created by the
+        # Alembic migration.  The integration fixture deliberately uses ORM
+        # metadata for speed, so add the migration-owned column explicitly.
+        with engine.begin() as connection:
+            connection.execute(
+                text(
+                    "ALTER TABLE document_chunks ADD COLUMN search_vector tsvector "
+                    "GENERATED ALWAYS AS (to_tsvector('simple', content)) STORED"
+                )
+            )
+        factory = sessionmaker(bind=engine, autoflush=False, expire_on_commit=False)
+        try:
+            yield factory
+        finally:
+            Base.metadata.drop_all(engine)
+            engine.dispose()
+
+
+def _user(session: Session, *, email: str, role: UserRole) -> User:
+    user = User(
+        email=email,
+        display_name=email.split("@", maxsplit=1)[0],
+        password_hash="test-only-not-a-real-password",
+        role=role,
+    )
+    session.add(user)
+    session.flush()
+    return user
+
+
+def _scoped_document(
+    session: Session,
+    *,
+    owner: User,
+    title: str,
+    collection: str,
+    language: str,
+    access_policy: str,
+    version: int,
+    embedding_index_id: str,
+    vector: list[float],
+) -> DocumentChunk:
+    document = Document(
+        title=title,
+        filename=f"{title.casefold().replace(' ', '-')}.md",
+        checksum=f"checksum-{title.casefold().replace(' ', '-')}",
+        version=version,
+        status=DocumentStatus.READY,
+        mime_type="text/markdown",
+        storage_path=f"/tmp/{title.casefold().replace(' ', '-')}.md",
+        collection=collection,
+        language=language,
+        access_policy=access_policy,
+        created_by=owner.id,
+    )
+    session.add(document)
+    session.flush()
+    chunk = DocumentChunk(
+        document_id=document.id,
+        content=f"Metoprolol evidence from {title}.",
+        page_number=1,
+        page_end=1,
+        section_title="Medication",
+        chunk_index=0,
+        token_count=6,
+        content_checksum=f"chunk-{title.casefold().replace(' ', '-')}",
+        parser_name="test",
+    )
+    session.add(chunk)
+    session.flush()
+    session.add(
+        ChunkEmbedding(
+            chunk_id=chunk.id,
+            embedding_index_id=embedding_index_id,
+            embedding=vector,
+        )
+    )
+    return chunk
+
+
+def test_retrieval_scope_filters_dense_lexical_and_hybrid_candidates(
+    handoff_session_factory: sessionmaker[Session],
+) -> None:
+    with handoff_session_factory() as session:
+        admin = _user(session, email="retrieval-admin@example.test", role=UserRole.ADMIN)
+        index = EmbeddingIndex(
+            version=1,
+            provider="test",
+            model="test-embedding",
+            dimensions=3,
+            configuration_hash="a" * 64,
+            status=EmbeddingIndexStatus.ACTIVE,
+        )
+        session.add(index)
+        session.flush()
+
+        allowed = _scoped_document(
+            session,
+            owner=admin,
+            title="Patient English Version One",
+            collection="patient-faq",
+            language="en",
+            access_policy="patient",
+            version=1,
+            embedding_index_id=index.id,
+            vector=[1.0, 0.0, 0.0],
+        )
+        _scoped_document(
+            session,
+            owner=admin,
+            title="Staff Collection",
+            collection="staff-clinical",
+            language="en",
+            access_policy="patient",
+            version=1,
+            embedding_index_id=index.id,
+            vector=[0.999, 0.01, 0.0],
+        )
+        _scoped_document(
+            session,
+            owner=admin,
+            title="Arabic Document",
+            collection="patient-faq",
+            language="ar",
+            access_policy="patient",
+            version=1,
+            embedding_index_id=index.id,
+            vector=[0.998, 0.01, 0.0],
+        )
+        _scoped_document(
+            session,
+            owner=admin,
+            title="Clinical Policy",
+            collection="patient-faq",
+            language="en",
+            access_policy="clinical-team",
+            version=1,
+            embedding_index_id=index.id,
+            vector=[0.997, 0.01, 0.0],
+        )
+        _scoped_document(
+            session,
+            owner=admin,
+            title="Patient English Version Two",
+            collection="patient-faq",
+            language="en",
+            access_policy="patient",
+            version=2,
+            embedding_index_id=index.id,
+            vector=[0.996, 0.01, 0.0],
+        )
+        session.commit()
+
+        scope = RetrievalScope(
+            collections=frozenset({"patient-faq"}),
+            languages=frozenset({"en"}),
+            access_policies=frozenset({"patient"}),
+            document_versions=frozenset({1}),
+        )
+
+        lexical = lexical_retrieve(session, "metoprolol", scope=scope)
+        dense = dense_retrieve(
+            session,
+            [1.0, 0.0, 0.0],
+            embedding_index_id=index.id,
+            scope=scope,
+        )
+        hybrid = hybrid_retrieve(
+            session,
+            "metoprolol",
+            query_embedding=[1.0, 0.0, 0.0],
+            embedding_index_id=index.id,
+            scope=scope,
+        )
+
+        assert [candidate.chunk_id for candidate in lexical] == [allowed.id]
+        assert [candidate.chunk_id for candidate in dense] == [allowed.id]
+        assert [candidate.chunk_id for candidate in hybrid] == [allowed.id]
+
+        # The malicious-looking value is a bound literal, not SQL syntax.
+        assert (
+            lexical_retrieve(
+                session,
+                "metoprolol",
+                scope=RetrievalScope(collections=frozenset({"patient-faq' OR 1=1 --"})),
+            )
+            == []
+        )
+
+
+def test_handoff_claim_is_atomic_and_ai_ownership_returns_explicitly(
+    handoff_session_factory: sessionmaker[Session],
+) -> None:
+    with handoff_session_factory() as session:
+        patient = _user(session, email="patient@example.test", role=UserRole.PATIENT)
+        primary_agent = _user(session, email="primary@example.test", role=UserRole.AGENT)
+        competing_agent = _user(session, email="competing@example.test", role=UserRole.AGENT)
+        conversation = Conversation(user_id=patient.id)
+        session.add(conversation)
+        session.flush()
+        session.add(
+            Message(
+                conversation_id=conversation.id,
+                sender_type=SenderType.PATIENT,
+                sender_id=patient.id,
+                visibility=MessageVisibility.PATIENT,
+                content="I need help with a support question.",
+            )
+        )
+        session.flush()
+
+        queued_event = request_handoff(
+            session,
+            conversation=conversation,
+            actor=patient,
+            reason="patient_requested_human",
+            request_id="request-1",
+            trace_id="trace-1",
+        )
+        session.commit()
+
+        assert conversation.state is ConversationState.HUMAN_QUEUED
+        assert queued_event.new_state is ConversationState.HUMAN_QUEUED
+        queued_version = conversation.version
+        claimed, claim_event = claim_conversation(
+            session,
+            conversation_id=conversation.id,
+            agent=primary_agent,
+            expected_version=queued_version,
+            request_id="request-2",
+            trace_id="trace-2",
+        )
+        session.commit()
+
+        assert claimed.state is ConversationState.HUMAN_ACTIVE
+        assert claimed.assigned_agent_id == primary_agent.id
+        assert claim_event.previous_state is ConversationState.HUMAN_QUEUED
+        assert claim_event.new_state is ConversationState.HUMAN_ACTIVE
+        with pytest.raises(HandoffConflictError):
+            claim_conversation(
+                session,
+                conversation_id=conversation.id,
+                agent=competing_agent,
+                expected_version=queued_version,
+            )
+
+        async def _events_during_human_ownership() -> list[str]:
+            return [
+                event.event
+                async for event in stream_conversation_response(
+                    session,
+                    conversation=claimed,
+                    user=patient,
+                    content="Can the AI answer while an agent owns this?",
+                )
+            ]
+
+        assert asyncio.run(_events_during_human_ownership()) == [
+            "message.accepted",
+            "human.awaiting_reply",
+        ]
+        assert (
+            session.query(Message)
+            .filter(
+                Message.conversation_id == conversation.id,
+                Message.sender_type == SenderType.ASSISTANT,
+            )
+            .count()
+            == 0
+        )
+
+        patient_visible = create_agent_message(
+            session,
+            conversation=claimed,
+            agent=primary_agent,
+            content="A representative is reviewing your request.",
+        )
+        internal_note = create_agent_message(
+            session,
+            conversation=claimed,
+            agent=primary_agent,
+            content="Internal routing note.",
+            internal=True,
+        )
+        session.flush()
+        assert patient_visible.visibility is MessageVisibility.PATIENT
+        assert internal_note.visibility is MessageVisibility.INTERNAL
+
+        resumed, resumed_event = return_to_ai(
+            session,
+            conversation=claimed,
+            agent=primary_agent,
+            expected_version=claimed.version,
+            request_id="request-3",
+            trace_id="trace-3",
+        )
+        session.commit()
+
+        assert resumed.state is ConversationState.AI_ACTIVE
+        assert resumed.assigned_agent_id is None
+        assert resumed_event.new_state is ConversationState.AI_ACTIVE
+        assert resumed.summary_json["last_active_owner"] == "ai"
+        events = list(
+            session.query(HandoffEvent)
+            .filter(HandoffEvent.conversation_id == conversation.id)
+            .order_by(HandoffEvent.version)
+        )
+        assert [event.new_state for event in events] == [
+            ConversationState.ESCALATION_REQUESTED,
+            ConversationState.HUMAN_QUEUED,
+            ConversationState.HUMAN_ACTIVE,
+            ConversationState.RETURN_TO_AI_REQUESTED,
+            ConversationState.AI_ACTIVE,
+        ]

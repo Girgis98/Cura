@@ -1,0 +1,838 @@
+"use client";
+
+import { FormEvent, useCallback, useEffect, useMemo, useRef, useState } from "react";
+import { AlertTriangle, Copy, MessageCircleMore, Send, Square, ThumbsDown, ThumbsUp } from "lucide-react";
+
+import { useAuth } from "@/components/auth-provider";
+import { Button } from "@/components/ui/button";
+import { Card, CardContent, CardHeader } from "@/components/ui/card";
+import { StatusBadge } from "@/components/ui/status-badge";
+import { Textarea } from "@/components/ui/textarea";
+import { apiRequest, isAbortError, isApiError } from "@/lib/api";
+import {
+  conversationStateLabel,
+  evidenceLabelText,
+  formatDateTime
+} from "@/lib/presentation";
+import { parseSseJson, streamSse } from "@/lib/sse";
+import type {
+  Citation,
+  Conversation,
+  ConversationMessage,
+  ConversationMessagesResponse,
+  ConversationResponse,
+  ConversationState,
+  ConversationWithEventResponse,
+  PublicUser,
+  SafetyOutcome
+} from "@/lib/types";
+import { cn } from "@/lib/utils";
+
+const handoffStates = new Set<ConversationState>([
+  "ESCALATION_REQUESTED",
+  "HUMAN_QUEUED",
+  "HUMAN_ACTIVE",
+  "RETURN_TO_AI_REQUESTED"
+]);
+
+const conversationStates = new Set<ConversationState>([
+  "AI_ACTIVE",
+  "ESCALATION_REQUESTED",
+  "HUMAN_QUEUED",
+  "HUMAN_ACTIVE",
+  "RETURN_TO_AI_REQUESTED",
+  "CLOSED"
+]);
+
+const senderTypes = new Set<ConversationMessage["sender_type"]>([
+  "patient",
+  "assistant",
+  "agent",
+  "system"
+]);
+
+const messageStatuses = new Set<ConversationMessage["status"]>([
+  "pending",
+  "streaming",
+  "completed",
+  "cancelled",
+  "failed"
+]);
+
+function mergeMessages(
+  current: ConversationMessage[],
+  incoming: ConversationMessage[]
+): ConversationMessage[] {
+  const byId = new Map(current.map((message) => [message.id, message]));
+  for (const message of incoming) {
+    const existing = byId.get(message.id);
+    byId.set(
+      message.id,
+      existing && message.citations.length === 0 && existing.citations.length > 0
+        ? { ...message, citations: existing.citations }
+        : message
+    );
+  }
+  return [...byId.values()].sort((left, right) => left.created_at.localeCompare(right.created_at));
+}
+
+function createOptimisticMessage(conversationId: string, content: string): ConversationMessage {
+  return {
+    id: `local-${Date.now()}`,
+    conversation_id: conversationId,
+    sender_type: "patient",
+    sender_name: null,
+    content,
+    status: "pending",
+    citations: [],
+    evidence_label: null,
+    insufficient_evidence: false,
+    safety: null,
+    provider: null,
+    requested_model: null,
+    actual_model: null,
+    runtime_configuration_version: null,
+    retrieval_index_version: null,
+    trace_id: null,
+    created_at: new Date().toISOString()
+  };
+}
+
+function createStreamingMessage(conversationId: string, id: string): ConversationMessage {
+  return {
+    ...createOptimisticMessage(conversationId, ""),
+    id,
+    sender_type: "assistant",
+    status: "streaming"
+  };
+}
+
+function stateTone(state: ConversationState): "positive" | "warning" | "danger" | "info" {
+  if (state === "AI_ACTIVE") {
+    return "positive";
+  }
+  if (state === "HUMAN_ACTIVE") {
+    return "info";
+  }
+  if (state === "CLOSED") {
+    return "danger";
+  }
+  return "warning";
+}
+
+function handoffBanner(state: ConversationState): string | null {
+  if (state === "HUMAN_QUEUED" || state === "ESCALATION_REQUESTED") {
+    return "A healthcare representative has been requested. Your conversation history will be available to the assigned representative.";
+  }
+  if (state === "HUMAN_ACTIVE") {
+    return "You are now speaking with a healthcare representative.";
+  }
+  if (state === "RETURN_TO_AI_REQUESTED") {
+    return "The healthcare representative has returned this conversation to the AI assistant.";
+  }
+  if (state === "CLOSED") {
+    return "This conversation is closed and is now read-only.";
+  }
+  return null;
+}
+
+function asRecord(value: unknown): Record<string, unknown> | null {
+  return typeof value === "object" && value !== null && !Array.isArray(value)
+    ? (value as Record<string, unknown>)
+    : null;
+}
+
+function streamMessageId(value: unknown): string | null {
+  const payload = asRecord(value);
+  if (!payload) {
+    return null;
+  }
+  const candidate = payload.id ?? payload.assistant_message_id ?? payload.message_id;
+  return typeof candidate === "string" ? candidate : null;
+}
+
+function normalizeSafety(value: unknown): SafetyOutcome | null {
+  const payload = asRecord(value);
+  if (!payload) {
+    return null;
+  }
+  const urgency = payload.urgency;
+  const normalizedUrgency =
+    urgency === "routine" ||
+    urgency === "elevated" ||
+    urgency === "urgent" ||
+    urgency === "emergency"
+      ? urgency
+      : "none";
+  return {
+    category: typeof payload.category === "string" ? payload.category : null,
+    urgency: normalizedUrgency,
+    escalation_recommended: Boolean(payload.escalation_recommended),
+    user_message: typeof payload.user_message === "string" ? payload.user_message : null
+  };
+}
+
+function normalizeStreamMessage(
+  value: unknown,
+  conversationId: string,
+  fallbackSender: ConversationMessage["sender_type"]
+): ConversationMessage | null {
+  const payload = asRecord(value);
+  if (!payload || typeof payload.id !== "string") {
+    return null;
+  }
+
+  const sender = senderTypes.has(payload.sender_type as ConversationMessage["sender_type"])
+    ? (payload.sender_type as ConversationMessage["sender_type"])
+    : fallbackSender;
+  const status = messageStatuses.has(payload.status as ConversationMessage["status"])
+    ? (payload.status as ConversationMessage["status"])
+    : "completed";
+  const citations = Array.isArray(payload.citations)
+    ? payload.citations.filter(isCitation)
+    : [];
+  const safety = normalizeSafety(payload.safety) ??
+    (typeof payload.safety_category === "string" || Boolean(payload.escalation_recommended)
+      ? {
+          category: typeof payload.safety_category === "string" ? payload.safety_category : null,
+          urgency: "none" as const,
+          escalation_recommended: Boolean(payload.escalation_recommended),
+          user_message: null
+        }
+      : null);
+
+  return {
+    id: payload.id,
+    conversation_id:
+      typeof payload.conversation_id === "string" ? payload.conversation_id : conversationId,
+    sender_type: sender,
+    sender_name: typeof payload.sender_name === "string" ? payload.sender_name : null,
+    content: typeof payload.content === "string" ? payload.content : "",
+    status,
+    citations,
+    evidence_label:
+      payload.evidence_label === "strong" ||
+      payload.evidence_label === "limited" ||
+      payload.evidence_label === "insufficient"
+        ? payload.evidence_label
+        : null,
+    insufficient_evidence: Boolean(payload.insufficient_evidence),
+    safety,
+    provider: typeof payload.provider === "string" ? payload.provider : null,
+    requested_model: typeof payload.requested_model === "string" ? payload.requested_model : null,
+    actual_model: typeof payload.actual_model === "string" ? payload.actual_model : null,
+    runtime_configuration_version:
+      typeof payload.runtime_configuration_version === "number"
+        ? payload.runtime_configuration_version
+        : null,
+    retrieval_index_version:
+      typeof payload.retrieval_index_version === "number" ? payload.retrieval_index_version : null,
+    trace_id: typeof payload.trace_id === "string" ? payload.trace_id : null,
+    created_at: typeof payload.created_at === "string" ? payload.created_at : new Date().toISOString()
+  };
+}
+
+function isCitation(value: unknown): value is Citation {
+  const payload = asRecord(value);
+  return (
+    payload !== null &&
+    typeof payload.id === "string" &&
+    typeof payload.chunk_id === "string" &&
+    typeof payload.document_id === "string" &&
+    typeof payload.document_title === "string" &&
+    typeof payload.document_version === "number" &&
+    typeof payload.excerpt === "string"
+  );
+}
+
+function asStreamCitation(value: unknown): Citation | null {
+  const payload = asRecord(value);
+  if (
+    !payload ||
+    typeof payload.id !== "string" ||
+    typeof payload.chunk_id !== "string" ||
+    typeof payload.document_title !== "string" ||
+    typeof payload.document_version !== "number" ||
+    typeof payload.excerpt !== "string"
+  ) {
+    return null;
+  }
+
+  return {
+    id: payload.id,
+    chunk_id: payload.chunk_id,
+    document_id: typeof payload.document_id === "string" ? payload.document_id : "",
+    document_title: payload.document_title,
+    document_version: payload.document_version,
+    page_number: typeof payload.page_number === "number" ? payload.page_number : null,
+    page_end: typeof payload.page_end === "number" ? payload.page_end : null,
+    section_title: typeof payload.section_title === "string" ? payload.section_title : null,
+    excerpt: payload.excerpt
+  };
+}
+
+function updateConversationFromHandoff(
+  conversation: Conversation | null,
+  value: unknown
+): Conversation | null {
+  const payload = asRecord(value);
+  if (!conversation || !payload || !conversationStates.has(payload.state as ConversationState)) {
+    return conversation;
+  }
+  return {
+    ...conversation,
+    state: payload.state as ConversationState,
+    handoff_reason: typeof payload.reason === "string" ? payload.reason : conversation.handoff_reason,
+    version: typeof payload.version === "number" ? payload.version : conversation.version,
+    updated_at: new Date().toISOString()
+  };
+}
+
+function evidenceTone(label: ConversationMessage["evidence_label"]): "positive" | "warning" | "danger" {
+  if (label === "strong") {
+    return "positive";
+  }
+  if (label === "limited") {
+    return "warning";
+  }
+  return "danger";
+}
+
+function MessageBubble({
+  message,
+  feedback,
+  onFeedback
+}: {
+  message: ConversationMessage;
+  feedback?: "helpful" | "not_helpful";
+  onFeedback: (value: "helpful" | "not_helpful") => void;
+}) {
+  const isPatient = message.sender_type === "patient";
+  const isHuman = message.sender_type === "agent";
+  const evidence = evidenceLabelText(message.evidence_label);
+
+  async function copyAnswer() {
+    try {
+      await navigator.clipboard.writeText(message.content);
+    } catch {
+      // Copy is a convenience only; browser permissions can decline it.
+    }
+  }
+
+  return (
+    <article
+      className={cn(
+        "rounded-xl border p-4 text-sm shadow-sm",
+        isPatient
+          ? "ml-auto max-w-[88%] border-teal bg-teal text-white"
+          : isHuman
+            ? "mr-auto max-w-[88%] border-indigo-200 bg-indigo-50"
+            : "mr-auto max-w-[88%] border-slate-200 bg-white"
+      )}
+    >
+      <div className="flex flex-wrap items-center justify-between gap-2">
+        <p className={cn("font-semibold", isPatient ? "text-white" : "text-ink")}>
+          {isPatient ? "You" : isHuman ? message.sender_name ?? "Healthcare representative" : "Cura AI"}
+        </p>
+        <time className={cn("text-xs", isPatient ? "text-teal-50" : "text-slate-500")}>
+          {formatDateTime(message.created_at)}
+        </time>
+      </div>
+      <p className={cn("mt-2 whitespace-pre-wrap leading-6", isPatient ? "text-white" : "text-slate-800")}>
+        {message.content || (message.status === "streaming" ? "Thinking…" : "")}
+      </p>
+
+      {!isPatient && !isHuman && evidence ? (
+        <div className="mt-3">
+          <StatusBadge tone={evidenceTone(message.evidence_label)}>{evidence}</StatusBadge>
+        </div>
+      ) : null}
+
+      {message.citations.length > 0 ? (
+        <details className="mt-3 rounded-md border border-slate-200 bg-mist p-3 text-ink">
+          <summary className="cursor-pointer text-xs font-semibold">Sources ({message.citations.length})</summary>
+          <div className="mt-3 space-y-3">
+            {message.citations.map((citation) => (
+              <section key={citation.id} className="rounded-md bg-white p-3 text-xs">
+                <p className="font-semibold">
+                  [{citation.document_title}, version {citation.document_version}]
+                </p>
+                <p className="mt-1 text-slate-600">
+                  {citation.page_number ? `Page ${citation.page_number}` : "Page unavailable"}
+                  {citation.section_title ? ` · ${citation.section_title}` : ""}
+                </p>
+                <p className="mt-2 leading-5 text-slate-700">{citation.excerpt}</p>
+              </section>
+            ))}
+          </div>
+        </details>
+      ) : null}
+
+      {!isPatient && !isHuman && message.status === "completed" ? (
+        <div className="mt-3 flex flex-wrap items-center gap-2">
+          <Button variant="ghost" size="small" type="button" onClick={copyAnswer}>
+            <Copy className="mr-1 h-3.5 w-3.5" aria-hidden="true" />
+            Copy
+          </Button>
+          <Button
+            variant="ghost"
+            size="small"
+            type="button"
+            aria-pressed={feedback === "helpful"}
+            onClick={() => onFeedback("helpful")}
+          >
+            <ThumbsUp className="mr-1 h-3.5 w-3.5" aria-hidden="true" />
+            Helpful
+          </Button>
+          <Button
+            variant="ghost"
+            size="small"
+            type="button"
+            aria-pressed={feedback === "not_helpful"}
+            onClick={() => onFeedback("not_helpful")}
+          >
+            <ThumbsDown className="mr-1 h-3.5 w-3.5" aria-hidden="true" />
+            Not helpful
+          </Button>
+        </div>
+      ) : null}
+    </article>
+  );
+}
+
+export function ChatWorkspace() {
+  const { session, signOut } = useAuth();
+  const [conversation, setConversation] = useState<Conversation | null>(null);
+  const [messages, setMessages] = useState<ConversationMessage[]>([]);
+  const [draft, setDraft] = useState("");
+  const [error, setError] = useState<string | null>(null);
+  const [serviceStatus, setServiceStatus] = useState<"checking" | "available" | "unavailable">(
+    "checking"
+  );
+  const [streamingMessageId, setStreamingMessageId] = useState<string | null>(null);
+  const [isSending, setIsSending] = useState(false);
+  const [latestSafety, setLatestSafety] = useState<SafetyOutcome | null>(null);
+  const [feedback, setFeedback] = useState<Record<string, "helpful" | "not_helpful">>({});
+  const abortControllerRef = useRef<AbortController | null>(null);
+
+  const accessToken = session?.accessToken;
+  const isReadOnly = conversation?.state === "CLOSED";
+  const banner = conversation ? handoffBanner(conversation.state) : null;
+  const isHumanOwned = conversation?.state === "HUMAN_ACTIVE";
+
+  const loadConversation = useCallback(
+    async (conversationId: string) => {
+      if (!accessToken) {
+        return;
+      }
+      const response = await apiRequest<ConversationResponse>(`/conversations/${conversationId}`, {
+        accessToken
+      });
+      setConversation(response.conversation);
+    },
+    [accessToken]
+  );
+
+  const loadMessages = useCallback(
+    async (conversationId: string) => {
+      if (!accessToken) {
+        return;
+      }
+      const response = await apiRequest<ConversationMessagesResponse>(
+        `/conversations/${conversationId}/messages`,
+        { accessToken }
+      );
+      setConversation(response.conversation);
+      setMessages((current) => mergeMessages(current, response.items));
+    },
+    [accessToken]
+  );
+
+  useEffect(() => {
+    if (!accessToken) {
+      return;
+    }
+
+    let active = true;
+    void apiRequest<PublicUser>("/auth/me", { accessToken })
+      .then(() => {
+        if (active) {
+          setServiceStatus("available");
+        }
+      })
+      .catch((requestError: unknown) => {
+        if (!active) {
+          return;
+        }
+        if (isApiError(requestError) && requestError.status === 401) {
+          signOut();
+          return;
+        }
+        setServiceStatus("unavailable");
+      });
+
+    return () => {
+      active = false;
+    };
+  }, [accessToken, signOut]);
+
+  useEffect(() => {
+    if (!conversation || !accessToken || !handoffStates.has(conversation.state)) {
+      return;
+    }
+
+    const intervalId = window.setInterval(() => {
+      void Promise.all([loadConversation(conversation.id), loadMessages(conversation.id)]).catch(
+        () => undefined
+      );
+    }, 4_000);
+
+    return () => window.clearInterval(intervalId);
+  }, [accessToken, conversation, loadConversation, loadMessages]);
+
+  useEffect(
+    () => () => {
+      abortControllerRef.current?.abort();
+    },
+    []
+  );
+
+  async function ensureConversation(): Promise<Conversation> {
+    if (conversation) {
+      return conversation;
+    }
+    if (!accessToken) {
+      throw new Error("Sign in to start a conversation.");
+    }
+
+    const response = await apiRequest<ConversationResponse>("/conversations", {
+      method: "POST",
+      accessToken,
+      json: {}
+    });
+    setConversation(response.conversation);
+    return response.conversation;
+  }
+
+  function appendToken(conversationId: string, messageId: string, delta: string) {
+    setMessages((current) => {
+      const exists = current.some((message) => message.id === messageId);
+      const base = exists ? current : [...current, createStreamingMessage(conversationId, messageId)];
+      return base.map((message) =>
+        message.id === messageId
+          ? { ...message, status: "streaming", content: `${message.content}${delta}` }
+          : message
+      );
+    });
+  }
+
+  function appendCitation(messageId: string, citation: Citation) {
+    setMessages((current) =>
+      current.map((message) => {
+        if (message.id !== messageId || message.citations.some((item) => item.id === citation.id)) {
+          return message;
+        }
+        return { ...message, citations: [...message.citations, citation] };
+      })
+    );
+  }
+
+  async function submitMessage(event: FormEvent<HTMLFormElement>) {
+    event.preventDefault();
+    const content = draft.trim();
+    if (!content || !accessToken || isSending || isReadOnly) {
+      return;
+    }
+
+    setError(null);
+    setDraft("");
+    let activeConversation: Conversation;
+    try {
+      activeConversation = await ensureConversation();
+    } catch (requestError) {
+      setError(isApiError(requestError) ? requestError.message : "Unable to start a conversation.");
+      setDraft(content);
+      return;
+    }
+
+    const optimisticMessage = createOptimisticMessage(activeConversation.id, content);
+    setMessages((current) => mergeMessages(current, [optimisticMessage]));
+    const controller = new AbortController();
+    abortControllerRef.current = controller;
+    setIsSending(true);
+    let activeAssistantMessageId: string | null = null;
+
+    try {
+      for await (const event of streamSse(`/conversations/${activeConversation.id}/messages`, {
+        method: "POST",
+        accessToken,
+        signal: controller.signal,
+        json: { content }
+      })) {
+        const payload = parseSseJson<unknown>(event);
+
+        if (event.event === "message.accepted") {
+          const accepted = normalizeStreamMessage(payload, activeConversation.id, "patient");
+          if (accepted) {
+            setMessages((current) =>
+              mergeMessages(
+                current.filter((message) => message.id !== optimisticMessage.id),
+                [accepted]
+              )
+            );
+          }
+          continue;
+        }
+
+        if (event.event === "message.started") {
+          const started = normalizeStreamMessage(payload, activeConversation.id, "assistant");
+          if (started) {
+            activeAssistantMessageId = started.id;
+            setStreamingMessageId(started.id);
+            setMessages((current) =>
+              mergeMessages(current, [
+                {
+                  ...started,
+                  content: "",
+                  citations: [],
+                  status: "streaming"
+                }
+              ])
+            );
+          }
+          continue;
+        }
+
+        if (event.event === "safety.completed") {
+          setLatestSafety(normalizeSafety(payload));
+          continue;
+        }
+
+        if (event.event === "token.delta") {
+          const token = asRecord(payload);
+          const id = streamMessageId(token) ?? activeAssistantMessageId;
+          if (id && typeof token?.delta === "string") {
+            activeAssistantMessageId = id;
+            setStreamingMessageId(id);
+            appendToken(activeConversation.id, id, token.delta);
+          }
+          continue;
+        }
+
+        if (event.event === "citation") {
+          const citationEvent = asRecord(payload);
+          const id = streamMessageId(citationEvent) ?? activeAssistantMessageId;
+          const citation = asStreamCitation(citationEvent);
+          if (id && citation) {
+            appendCitation(id, citation);
+          }
+          continue;
+        }
+
+        if (event.event === "message.completed") {
+          const completed = normalizeStreamMessage(payload, activeConversation.id, "assistant");
+          if (completed) {
+            setMessages((current) => mergeMessages(current, [completed]));
+            setLatestSafety(completed.safety ?? null);
+          }
+          continue;
+        }
+
+        if (event.event === "handoff.requested") {
+          setConversation((current) => updateConversationFromHandoff(current, payload));
+          continue;
+        }
+
+        if (event.event === "human.awaiting_reply") {
+          setConversation((current) => updateConversationFromHandoff(current, payload));
+          continue;
+        }
+
+        if (event.event === "error") {
+          const streamError = asRecord(payload);
+          setError(
+            typeof streamError?.message === "string"
+              ? streamError.message
+              : "The assistant could not complete that response."
+          );
+        }
+      }
+    } catch (requestError) {
+      if (!isAbortError(requestError)) {
+        setError(isApiError(requestError) ? requestError.message : "Unable to send that message.");
+      }
+    } finally {
+      abortControllerRef.current = null;
+      setStreamingMessageId(null);
+      setIsSending(false);
+      void loadConversation(activeConversation.id).catch(() => undefined);
+      void loadMessages(activeConversation.id).catch(() => undefined);
+    }
+  }
+
+  async function stopGeneration() {
+    const controller = abortControllerRef.current;
+    const assistantMessageIdToStop = streamingMessageId;
+    if (!controller) {
+      return;
+    }
+
+    if (assistantMessageIdToStop && conversation && accessToken) {
+      void apiRequest(`/conversations/${conversation.id}/stop`, {
+        method: "POST",
+        accessToken,
+        json: { assistant_message_id: assistantMessageIdToStop }
+      }).catch(() => undefined);
+    }
+    controller.abort();
+  }
+
+  async function requestHuman() {
+    if (!accessToken || isSending) {
+      return;
+    }
+    setError(null);
+    try {
+      const activeConversation = await ensureConversation();
+      const response = await apiRequest<ConversationWithEventResponse>(
+        `/conversations/${activeConversation.id}/handoff/request`,
+        {
+          method: "POST",
+          accessToken,
+          json: { reason: "Patient requested a healthcare representative" }
+        }
+      );
+      setConversation(response.conversation);
+    } catch (requestError) {
+      setError(isApiError(requestError) ? requestError.message : "Unable to request a representative.");
+    }
+  }
+
+  const composerPlaceholder = useMemo(() => {
+    if (isReadOnly) {
+      return "This conversation is closed.";
+    }
+    if (isHumanOwned) {
+      return "Send a message to the healthcare representative…";
+    }
+    return "Ask a question about the approved knowledge base…";
+  }, [isHumanOwned, isReadOnly]);
+
+  return (
+    <div className="space-y-5">
+      <Card>
+        <CardHeader className="space-y-3">
+          <div className="flex flex-wrap items-start justify-between gap-3">
+            <div>
+              <p className="text-sm font-semibold text-teal">Patient workspace</p>
+              <h1 className="text-2xl font-bold text-ink">Cura health information assistant</h1>
+            </div>
+            <div className="flex flex-wrap gap-2">
+              <StatusBadge tone={conversation ? stateTone(conversation.state) : "info"}>
+                {conversation ? conversationStateLabel(conversation.state) : "Ready to begin"}
+              </StatusBadge>
+              <StatusBadge tone="info">Knowledge-base evidence</StatusBadge>
+              <StatusBadge tone={serviceStatus === "available" ? "positive" : serviceStatus === "unavailable" ? "danger" : "warning"}>
+                Service {serviceStatus}
+              </StatusBadge>
+            </div>
+          </div>
+          <p className="text-sm leading-6 text-slate-700">
+            This assistant provides general health information from the available knowledge base.
+            It does not provide a medical diagnosis and is not a substitute for a licensed healthcare professional.
+          </p>
+        </CardHeader>
+      </Card>
+
+      {banner ? (
+        <section className="rounded-xl border border-amber-200 bg-amber-50 p-4 text-sm leading-6 text-amber-950" aria-live="polite">
+          {banner}
+        </section>
+      ) : null}
+
+      {latestSafety?.urgency === "urgent" || latestSafety?.urgency === "emergency" ? (
+        <section role="alert" className="rounded-xl border-2 border-safety bg-orange-50 p-5 text-safety">
+          <div className="flex items-start gap-3">
+            <AlertTriangle className="mt-0.5 h-5 w-5 shrink-0" aria-hidden="true" />
+            <div>
+              <h2 className="font-bold">Please seek urgent professional help</h2>
+              <p className="mt-1 text-sm leading-6">
+                {latestSafety.user_message ??
+                  "If this may be an emergency, contact local emergency services or a qualified healthcare professional now."}
+              </p>
+            </div>
+          </div>
+        </section>
+      ) : null}
+
+      {error ? (
+        <p role="alert" className="rounded-lg bg-red-50 p-4 text-sm text-red-800">
+          {error}
+        </p>
+      ) : null}
+
+      <Card>
+        <CardContent className="space-y-4 p-4 sm:p-6">
+          {messages.length === 0 ? (
+            <div className="rounded-lg border border-dashed border-slate-300 bg-mist p-8 text-center text-sm leading-6 text-slate-700">
+              Start a conversation when you are ready. Cura will cite approved sources when evidence is available.
+            </div>
+          ) : (
+            <div className="space-y-4" aria-live="polite">
+              {messages.map((message) => (
+                <MessageBubble
+                  key={message.id}
+                  message={message}
+                  feedback={feedback[message.id]}
+                  onFeedback={(value) => setFeedback((current) => ({ ...current, [message.id]: value }))}
+                />
+              ))}
+            </div>
+          )}
+        </CardContent>
+      </Card>
+
+      <Card>
+        <CardContent className="p-4 sm:p-6">
+          <form className="space-y-3" onSubmit={submitMessage}>
+            <label className="block text-sm font-semibold text-ink" htmlFor="chat-message">
+              Your message
+            </label>
+            <Textarea
+              id="chat-message"
+              value={draft}
+              onChange={(event) => setDraft(event.target.value)}
+              placeholder={composerPlaceholder}
+              disabled={isReadOnly || isSending}
+              maxLength={12_000}
+              required
+            />
+            <div className="flex flex-wrap items-center justify-between gap-3">
+              <Button
+                type="button"
+                variant="secondary"
+                onClick={requestHuman}
+                disabled={isReadOnly || isSending || conversation?.state === "HUMAN_QUEUED" || isHumanOwned}
+              >
+                <MessageCircleMore className="mr-2 h-4 w-4" aria-hidden="true" />
+                Talk to a representative
+              </Button>
+              <div className="flex gap-2">
+                {isSending ? (
+                  <Button type="button" variant="secondary" onClick={stopGeneration}>
+                    <Square className="mr-2 h-3.5 w-3.5" aria-hidden="true" />
+                    Stop generation
+                  </Button>
+                ) : null}
+                <Button type="submit" disabled={!draft.trim() || isReadOnly || isSending}>
+                  <Send className="mr-2 h-4 w-4" aria-hidden="true" />
+                  Send
+                </Button>
+              </div>
+            </div>
+          </form>
+        </CardContent>
+      </Card>
+    </div>
+  );
+}

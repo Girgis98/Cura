@@ -1,0 +1,1012 @@
+"use client";
+
+import { FormEvent, useCallback, useEffect, useMemo, useState } from "react";
+import {
+  CheckCircle2,
+  Eye,
+  EyeOff,
+  FlaskConical,
+  Plus,
+  RefreshCw,
+  RotateCcw,
+  ShieldCheck,
+  Trash2
+} from "lucide-react";
+
+import { useAuth } from "@/components/auth-provider";
+import { Button } from "@/components/ui/button";
+import { Card, CardContent, CardHeader } from "@/components/ui/card";
+import { Input } from "@/components/ui/input";
+import { StatusBadge } from "@/components/ui/status-badge";
+import { Textarea } from "@/components/ui/textarea";
+import { apiRequest, isApiError } from "@/lib/api";
+import { formatDateTime, titleize } from "@/lib/presentation";
+import type {
+  DeploymentMode,
+  EmbeddingIndex,
+  EmbeddingIndexListResponse,
+  EmbeddingIndexResponse,
+  ModelProfile,
+  ModelProfileListResponse,
+  ModelProfileResponse,
+  ProviderCatalogEntry,
+  ProviderConnection,
+  ProviderConnectionResponse,
+  ProviderModelsResponse,
+  ProviderModel,
+  RuntimeConfiguration,
+  RuntimeConfigurationListResponse,
+  RuntimeConfigurationResponse,
+  RuntimeConfigurationValidation,
+  SensitiveDataPolicy
+} from "@/lib/types";
+import { cn } from "@/lib/utils";
+
+interface ProviderCatalogResponse {
+  items: ProviderCatalogEntry[];
+}
+
+interface ConnectionDraft {
+  name: string;
+  deployment_mode: DeploymentMode;
+  sensitive_data_policy: SensitiveDataPolicy;
+  allow_local_to_cloud_fallback: boolean;
+  privacy_acknowledged: boolean;
+  values: Record<string, string>;
+}
+
+const providerRoles = ["generation", "embeddings", "reranking", "safety_classifier"] as const;
+
+const policyOptions: SensitiveDataPolicy[] = [
+  "unreviewed",
+  "approved",
+  "deidentified_only",
+  "demo_only",
+  "blocked"
+];
+
+function freshDraft(mode: DeploymentMode = "local"): ConnectionDraft {
+  return {
+    name: "",
+    deployment_mode: mode,
+    sensitive_data_policy: "unreviewed",
+    allow_local_to_cloud_fallback: false,
+    privacy_acknowledged: false,
+    values: {}
+  };
+}
+
+function policyTone(policy: SensitiveDataPolicy): "positive" | "warning" | "danger" | "info" {
+  if (policy === "approved") {
+    return "positive";
+  }
+  if (policy === "blocked") {
+    return "danger";
+  }
+  if (policy === "demo_only" || policy === "unreviewed") {
+    return "warning";
+  }
+  return "info";
+}
+
+function connectionTone(status: ProviderConnection["status"]): "positive" | "warning" | "danger" {
+  if (status === "valid") {
+    return "positive";
+  }
+  if (status === "invalid") {
+    return "danger";
+  }
+  return "warning";
+}
+
+function profileSettings(value: string): Record<string, unknown> {
+  if (!value.trim()) {
+    return {};
+  }
+  const parsed: unknown = JSON.parse(value);
+  if (!parsed || Array.isArray(parsed) || typeof parsed !== "object") {
+    throw new Error("Profile settings must be a JSON object.");
+  }
+  return parsed as Record<string, unknown>;
+}
+
+export function ProviderSetupWorkspace() {
+  const { session } = useAuth();
+  const [catalog, setCatalog] = useState<ProviderCatalogEntry[]>([]);
+  const [connections, setConnections] = useState<ProviderConnection[]>([]);
+  const [selectedProviderType, setSelectedProviderType] = useState("");
+  const [selectedConnection, setSelectedConnection] = useState<ProviderConnection | null>(null);
+  const [models, setModels] = useState<ProviderModel[]>([]);
+  const [profiles, setProfiles] = useState<ModelProfile[]>([]);
+  const [embeddingIndexes, setEmbeddingIndexes] = useState<EmbeddingIndex[]>([]);
+  const [currentConfig, setCurrentConfig] = useState<RuntimeConfiguration | null>(null);
+  const [history, setHistory] = useState<RuntimeConfiguration[]>([]);
+  const [draft, setDraft] = useState<ConnectionDraft>(freshDraft());
+  const [profileName, setProfileName] = useState("");
+  const [profileRole, setProfileRole] = useState<(typeof providerRoles)[number]>("generation");
+  const [profileModelId, setProfileModelId] = useState("");
+  const [profileSettingsText, setProfileSettingsText] = useState("");
+  const [rebuildDimensions, setRebuildDimensions] = useState("768");
+  const [runtimeMode, setRuntimeMode] = useState<DeploymentMode>("local");
+  const [runtimeProfileIds, setRuntimeProfileIds] = useState<Record<string, string>>({});
+  const [runtimeAcknowledged, setRuntimeAcknowledged] = useState(false);
+  const [runtimeFallback, setRuntimeFallback] = useState(false);
+  const [validation, setValidation] = useState<RuntimeConfigurationValidation | null>(null);
+  const [showSecrets, setShowSecrets] = useState(false);
+  const [loading, setLoading] = useState(true);
+  const [working, setWorking] = useState<string | null>(null);
+  const [error, setError] = useState<string | null>(null);
+  const [notice, setNotice] = useState<string | null>(null);
+
+  const accessToken = session?.accessToken;
+  const selectedProvider = useMemo(
+    () => catalog.find((item) => item.provider_type === selectedProviderType) ?? null,
+    [catalog, selectedProviderType]
+  );
+  const selectedProviderForConnection = useMemo(
+    () =>
+      selectedConnection
+        ? catalog.find((item) => item.provider_type === selectedConnection.provider_type) ?? null
+        : null,
+    [catalog, selectedConnection]
+  );
+  const roleOptions = useMemo(
+    () =>
+      selectedProviderForConnection
+        ? providerRoles.filter((role) => selectedProviderForConnection.roles.includes(role))
+        : [],
+    [selectedProviderForConnection]
+  );
+
+  const loadConnections = useCallback(async () => {
+    if (!accessToken) {
+      return;
+    }
+    const response = await apiRequest<{ items: ProviderConnection[] }>("/provider-connections", {
+      accessToken
+    });
+    setConnections(response.items);
+    setSelectedConnection((current) =>
+      current ? response.items.find((connection) => connection.id === current.id) ?? null : current
+    );
+  }, [accessToken]);
+
+  const loadRuntime = useCallback(async () => {
+    if (!accessToken) {
+      return;
+    }
+    const [current, historical] = await Promise.all([
+      apiRequest<RuntimeConfigurationResponse>("/runtime-configurations/current", { accessToken }),
+      apiRequest<RuntimeConfigurationListResponse>("/runtime-configurations/history", { accessToken })
+    ]);
+    setCurrentConfig(current.configuration);
+    setHistory(historical.items);
+    if (current.configuration) {
+      setRuntimeMode(current.configuration.deployment_mode);
+      setRuntimeFallback(current.configuration.local_to_cloud_fallback_allowed);
+      setRuntimeProfileIds({
+        generation: current.configuration.generation_profile_id ?? "",
+        embeddings: current.configuration.embedding_profile_id ?? "",
+        reranking: current.configuration.reranking_profile_id ?? "",
+        safety_classifier: current.configuration.safety_profile_id ?? ""
+      });
+    }
+  }, [accessToken]);
+
+  const loadProfiles = useCallback(async () => {
+    if (!accessToken) {
+      return;
+    }
+    const response = await apiRequest<ModelProfileListResponse>("/model-profiles", {
+      accessToken
+    });
+    setProfiles(response.items);
+  }, [accessToken]);
+
+  const loadEmbeddingIndexes = useCallback(async () => {
+    if (!accessToken) {
+      return;
+    }
+    const response = await apiRequest<EmbeddingIndexListResponse>("/embedding-indexes", {
+      accessToken
+    });
+    setEmbeddingIndexes(response.items);
+  }, [accessToken]);
+
+  useEffect(() => {
+    if (!accessToken) {
+      return;
+    }
+    setLoading(true);
+    void Promise.all([
+      apiRequest<ProviderCatalogResponse>("/providers/catalog", { accessToken }),
+      loadConnections(),
+      loadRuntime(),
+      loadProfiles(),
+      loadEmbeddingIndexes()
+    ])
+      .then(([catalogResponse]) => {
+        setCatalog(catalogResponse.items);
+        if (catalogResponse.items[0]) {
+          setSelectedProviderType(catalogResponse.items[0].provider_type);
+          setDraft((current) => ({
+            ...current,
+            deployment_mode: catalogResponse.items[0].deployment_modes[0] ?? "local",
+            sensitive_data_policy: catalogResponse.items[0].sensitive_data_policy
+          }));
+        }
+      })
+      .catch((requestError: unknown) => {
+        setError(isApiError(requestError) ? requestError.message : "Unable to load provider setup.");
+      })
+      .finally(() => setLoading(false));
+  }, [accessToken, loadConnections, loadEmbeddingIndexes, loadProfiles, loadRuntime]);
+
+  useEffect(() => {
+    if (!selectedProvider) {
+      return;
+    }
+    setDraft((current) => ({
+      ...current,
+      deployment_mode: selectedProvider.deployment_modes.includes(current.deployment_mode)
+        ? current.deployment_mode
+        : selectedProvider.deployment_modes[0] ?? "local",
+      sensitive_data_policy: selectedProvider.sensitive_data_policy,
+      values: Object.fromEntries(
+        selectedProvider.connection_fields.map((field) => [
+          field.key,
+          field.default_value === null || field.default_value === undefined
+            ? ""
+            : String(field.default_value)
+        ])
+      )
+    }));
+  }, [selectedProvider]);
+
+  useEffect(() => {
+    if (roleOptions.length > 0 && !roleOptions.includes(profileRole)) {
+      setProfileRole(roleOptions[0]);
+    }
+  }, [profileRole, roleOptions]);
+
+  function changeConnectionDeploymentMode(mode: DeploymentMode) {
+    setDraft((current) => ({ ...current, deployment_mode: mode }));
+    setSelectedProviderType((current) => {
+      const currentProvider = catalog.find((provider) => provider.provider_type === current);
+      if (currentProvider?.deployment_modes.includes(mode)) {
+        return current;
+      }
+      return catalog.find((provider) => provider.deployment_modes.includes(mode))?.provider_type ?? "";
+    });
+  }
+
+  function profileChoices(role: (typeof providerRoles)[number]) {
+    const choices = profiles.filter((profile) => profile.role === role);
+    const configuredId = runtimeProfileIds[role];
+    if (configuredId && !choices.some((profile) => profile.id === configuredId)) {
+      return [
+        {
+          id: configuredId,
+          name: `Existing profile (${configuredId.slice(0, 8)}…)`
+        },
+        ...choices
+      ];
+    }
+    return choices;
+  }
+
+  async function selectConnection(connection: ProviderConnection) {
+    if (!accessToken) {
+      return;
+    }
+    setSelectedConnection(connection);
+    setModels([]);
+    setProfileModelId("");
+    setError(null);
+    try {
+      const response = await apiRequest<ProviderModelsResponse>(
+        `/provider-connections/${connection.id}/models`,
+        { accessToken }
+      );
+      setModels(response.items);
+    } catch (requestError) {
+      setError(isApiError(requestError) ? requestError.message : "Unable to load provider models.");
+    }
+  }
+
+  function connectionPayload() {
+    if (!selectedProvider) {
+      throw new Error("Select a provider first.");
+    }
+    const endpointField = selectedProvider.connection_fields.find(
+      (field) => field.key === "base_url" || field.key === "endpoint"
+    );
+    const secretField = selectedProvider.connection_fields.find((field) => field.secret);
+    const connectionSettings = Object.fromEntries(
+      selectedProvider.connection_fields
+        .filter((field) => !field.secret && field.key !== "base_url" && field.key !== "endpoint")
+        .flatMap((field) => {
+          const value = draft.values[field.key]?.trim();
+          return value ? [[field.key, value]] : [];
+        })
+    );
+    return {
+      name: draft.name.trim(),
+      provider_type: selectedProvider.provider_type,
+      deployment_mode: draft.deployment_mode,
+      base_url: endpointField ? draft.values[endpointField.key] || null : null,
+      credential: secretField ? draft.values[secretField.key] || null : null,
+      connection_settings: connectionSettings,
+      access_tier: selectedProvider.access_tier,
+      sensitive_data_policy: draft.sensitive_data_policy,
+      allow_local_to_cloud_fallback: draft.allow_local_to_cloud_fallback,
+      privacy_acknowledged: draft.privacy_acknowledged
+    };
+  }
+
+  function clearSecretValues() {
+    if (!selectedProvider) {
+      return;
+    }
+    setDraft((current) => ({
+      ...current,
+      values: Object.fromEntries(
+        selectedProvider.connection_fields.map((field) => [
+          field.key,
+          field.secret ? "" : current.values[field.key] ?? ""
+        ])
+      )
+    }));
+  }
+
+  async function testConnection() {
+    if (!selectedProvider || !accessToken || !draft.name.trim()) {
+      setError("Provide a connection name before testing the provider.");
+      return;
+    }
+    setWorking("test");
+    setError(null);
+    setNotice(null);
+    try {
+      const response = await apiRequest<ProviderModelsResponse>("/provider-connections/test", {
+        method: "POST",
+        accessToken,
+        json: connectionPayload()
+      });
+      setModels(response.items);
+      setNotice(`Connection test succeeded. ${response.items.length} model${response.items.length === 1 ? "" : "s"} discovered.`);
+    } catch (requestError) {
+      setError(isApiError(requestError) ? requestError.message : "Unable to validate the provider connection.");
+    } finally {
+      clearSecretValues();
+      setWorking(null);
+    }
+  }
+
+  async function createConnection(event: FormEvent<HTMLFormElement>) {
+    event.preventDefault();
+    if (!selectedProvider || !accessToken || !draft.name.trim()) {
+      setError("Select a provider and provide a connection name.");
+      return;
+    }
+    setWorking("create");
+    setError(null);
+    setNotice(null);
+    try {
+      const response = await apiRequest<ProviderConnectionResponse>("/provider-connections", {
+        method: "POST",
+        accessToken,
+        json: connectionPayload()
+      });
+      setConnections((current) => [...current, response.connection].sort((left, right) => left.name.localeCompare(right.name)));
+      setSelectedConnection(response.connection);
+      setDraft(freshDraft(response.connection.deployment_mode));
+      setNotice("Provider connection saved. Discover models before creating a model profile.");
+      await selectConnection(response.connection);
+    } catch (requestError) {
+      setError(isApiError(requestError) ? requestError.message : "Unable to save the provider connection.");
+    } finally {
+      clearSecretValues();
+      setWorking(null);
+    }
+  }
+
+  async function discoverModels() {
+    if (!selectedConnection || !accessToken) {
+      return;
+    }
+    setWorking("discover");
+    setError(null);
+    setNotice(null);
+    try {
+      const response = await apiRequest<ProviderModelsResponse>(
+        `/provider-connections/${selectedConnection.id}/discover-models`,
+        { method: "POST", accessToken }
+      );
+      setModels(response.items);
+      setNotice(`${response.items.length} model${response.items.length === 1 ? "" : "s"} discovered.`);
+      await loadConnections();
+    } catch (requestError) {
+      setError(isApiError(requestError) ? requestError.message : "Unable to discover models.");
+    } finally {
+      setWorking(null);
+    }
+  }
+
+  async function validateModel(model: ProviderModel) {
+    if (!selectedConnection || !accessToken) {
+      return;
+    }
+    setWorking(`validate-${model.id}`);
+    setError(null);
+    try {
+      const response = await apiRequest<{ model: ProviderModel }>(
+        `/provider-connections/${selectedConnection.id}/models/${encodeURIComponent(model.provider_model_id)}/validate`,
+        { method: "POST", accessToken }
+      );
+      setModels((current) => current.map((item) => (item.id === response.model.id ? response.model : item)));
+      setNotice(`${response.model.display_name} was validated.`);
+    } catch (requestError) {
+      setError(isApiError(requestError) ? requestError.message : "Unable to validate the model.");
+    } finally {
+      setWorking(null);
+    }
+  }
+
+  async function createProfile(event: FormEvent<HTMLFormElement>) {
+    event.preventDefault();
+    if (!selectedConnection || !accessToken || !profileName.trim() || !profileModelId) {
+      setError("Choose a connection, model, role, and profile name.");
+      return;
+    }
+    setWorking("profile");
+    setError(null);
+    try {
+      const response = await apiRequest<ModelProfileResponse>("/model-profiles", {
+        method: "POST",
+        accessToken,
+        json: {
+          name: profileName.trim(),
+          role: profileRole,
+          provider_connection_id: selectedConnection.id,
+          provider_model_id: profileModelId,
+          settings: profileSettings(profileSettingsText)
+        }
+      });
+      setProfiles((current) => [...current, response.profile]);
+      setRuntimeProfileIds((current) => ({ ...current, [response.profile.role]: response.profile.id }));
+      setProfileName("");
+      setProfileSettingsText("");
+      setNotice("Model profile created. Validate the runtime configuration before activation.");
+    } catch (requestError) {
+      const message = requestError instanceof Error ? requestError.message : "Unable to create the model profile.";
+      setError(isApiError(requestError) ? requestError.message : message);
+    } finally {
+      setWorking(null);
+    }
+  }
+
+  async function rebuildEmbeddingIndex() {
+    if (!accessToken || !runtimeProfileIds.embeddings) {
+      setError("Select an embedding profile before starting a new retrieval index.");
+      return;
+    }
+    const dimensions = Number(rebuildDimensions);
+    if (!Number.isInteger(dimensions) || dimensions < 1 || dimensions > 16384) {
+      setError("Embedding dimensions must be a whole number between 1 and 16,384.");
+      return;
+    }
+    setWorking("embedding-rebuild");
+    setError(null);
+    try {
+      const response = await apiRequest<EmbeddingIndexResponse>("/embedding-indexes/rebuild", {
+        method: "POST",
+        accessToken,
+        json: {
+          embedding_profile_id: runtimeProfileIds.embeddings,
+          dimensions
+        }
+      });
+      setEmbeddingIndexes((current) => [response.index, ...current.filter((item) => item.id !== response.index.id)]);
+      setNotice(`Embedding index v${response.index.version} is building. Existing retrieval remains active until you explicitly activate the ready index.`);
+    } catch (requestError) {
+      setError(isApiError(requestError) ? requestError.message : "Unable to start embedding reindexing.");
+    } finally {
+      setWorking(null);
+    }
+  }
+
+  async function activateEmbeddingIndex(index: EmbeddingIndex) {
+    if (!accessToken) {
+      return;
+    }
+    setWorking(`embedding-activate-${index.version}`);
+    setError(null);
+    try {
+      const response = await apiRequest<EmbeddingIndexResponse>(
+        `/embedding-indexes/${index.version}/activate`,
+        { method: "POST", accessToken }
+      );
+      setEmbeddingIndexes((current) =>
+        current.map((item) =>
+          item.id === response.index.id
+            ? response.index
+            : item.status === "active"
+              ? { ...item, status: "retired" }
+              : item
+        )
+      );
+      setNotice(`Embedding index v${response.index.version} is active for new retrieval requests.`);
+      await loadRuntime();
+    } catch (requestError) {
+      setError(isApiError(requestError) ? requestError.message : "Unable to activate this embedding index.");
+    } finally {
+      setWorking(null);
+    }
+  }
+
+  function runtimePayload() {
+    return {
+      generation_profile_id: runtimeProfileIds.generation || null,
+      embedding_profile_id: runtimeProfileIds.embeddings || null,
+      reranking_profile_id: runtimeProfileIds.reranking || null,
+      safety_profile_id: runtimeProfileIds.safety_classifier || null,
+      deployment_mode: runtimeMode,
+      privacy_acknowledged: runtimeAcknowledged,
+      allow_local_to_cloud_fallback: runtimeFallback
+    };
+  }
+
+  async function validateRuntime() {
+    if (!accessToken) {
+      return;
+    }
+    setWorking("runtime-validate");
+    setError(null);
+    try {
+      const response = await apiRequest<RuntimeConfigurationValidation>(
+        "/runtime-configurations/validate",
+        { method: "POST", accessToken, json: runtimePayload() }
+      );
+      setValidation(response);
+      setNotice(response.valid ? "Runtime configuration is valid and ready to activate." : "Resolve the listed validation issues before activation.");
+    } catch (requestError) {
+      setError(isApiError(requestError) ? requestError.message : "Unable to validate runtime configuration.");
+    } finally {
+      setWorking(null);
+    }
+  }
+
+  async function activateRuntime() {
+    if (!accessToken || !validation?.valid) {
+      return;
+    }
+    setWorking("runtime-activate");
+    setError(null);
+    try {
+      const response = await apiRequest<RuntimeConfigurationResponse>(
+        "/runtime-configurations/activate",
+        { method: "POST", accessToken, json: runtimePayload() }
+      );
+      setCurrentConfig(response.configuration);
+      setValidation(null);
+      setNotice("Runtime configuration activated. New chat requests will use this immutable version.");
+      await loadRuntime();
+    } catch (requestError) {
+      setError(isApiError(requestError) ? requestError.message : "Unable to activate the runtime configuration.");
+    } finally {
+      setWorking(null);
+    }
+  }
+
+  async function rollback(version: number) {
+    if (!accessToken || !window.confirm(`Roll back to runtime configuration version ${version}?`)) {
+      return;
+    }
+    setWorking(`rollback-${version}`);
+    setError(null);
+    try {
+      const response = await apiRequest<RuntimeConfigurationResponse>(
+        `/runtime-configurations/${version}/rollback`,
+        { method: "POST", accessToken }
+      );
+      setCurrentConfig(response.configuration);
+      setNotice(`Runtime configuration version ${version} is active.`);
+      await loadRuntime();
+    } catch (requestError) {
+      setError(isApiError(requestError) ? requestError.message : "Unable to roll back configuration.");
+    } finally {
+      setWorking(null);
+    }
+  }
+
+  async function deleteConnection(connection: ProviderConnection) {
+    if (!accessToken || !window.confirm(`Delete provider connection ${connection.name}?`)) {
+      return;
+    }
+    setWorking(`delete-${connection.id}`);
+    setError(null);
+    try {
+      await apiRequest<void>(`/provider-connections/${connection.id}`, {
+        method: "DELETE",
+        accessToken
+      });
+      setConnections((current) => current.filter((item) => item.id !== connection.id));
+      if (selectedConnection?.id === connection.id) {
+        setSelectedConnection(null);
+        setModels([]);
+      }
+    } catch (requestError) {
+      setError(isApiError(requestError) ? requestError.message : "Unable to delete provider connection.");
+    } finally {
+      setWorking(null);
+    }
+  }
+
+  return (
+    <div className="space-y-6">
+      <div>
+        <p className="text-sm font-semibold text-teal">Provider administration</p>
+        <h1 className="mt-1 text-2xl font-bold text-ink">Configure generation and retrieval roles</h1>
+        <p className="mt-2 text-sm leading-6 text-slate-700">
+          Connections, credentials, models, and runtime activation are separate decisions. Secrets are sent only to the backend and are never shown again after submission.
+        </p>
+      </div>
+
+      {error ? <p role="alert" className="rounded-lg bg-red-50 p-4 text-sm text-red-800">{error}</p> : null}
+      {notice ? <p className="rounded-lg bg-emerald-50 p-4 text-sm text-emerald-800">{notice}</p> : null}
+
+      <div className="grid gap-6 xl:grid-cols-[22rem_minmax(0,1fr)]">
+        <div className="space-y-6">
+          <Card>
+            <CardHeader>
+              <p className="text-sm font-semibold text-teal">1–4. Connection</p>
+              <h2 className="text-lg font-bold">Deployment and credentials</h2>
+            </CardHeader>
+            <CardContent>
+              {loading ? <p className="text-sm text-slate-600">Loading provider catalog…</p> : null}
+              {!loading ? (
+                <form className="space-y-4" onSubmit={(event) => void createConnection(event)}>
+                  <label className="block space-y-1.5 text-sm font-medium text-ink">
+                    Deployment mode
+                    <select
+                      className="h-10 w-full rounded-md border border-slate-300 bg-white px-3 text-sm text-ink focus:border-teal focus:outline-none focus:ring-2 focus:ring-teal/20"
+                      value={draft.deployment_mode}
+                      onChange={(event) => changeConnectionDeploymentMode(event.target.value as DeploymentMode)}
+                    >
+                      {(["local", "cloud", "hybrid"] as DeploymentMode[]).map((mode) => (
+                        <option key={mode} value={mode}>{titleize(mode)}</option>
+                      ))}
+                    </select>
+                  </label>
+                  <label className="block space-y-1.5 text-sm font-medium text-ink">
+                    Provider
+                    <select
+                      className="h-10 w-full rounded-md border border-slate-300 bg-white px-3 text-sm text-ink focus:border-teal focus:outline-none focus:ring-2 focus:ring-teal/20"
+                      value={selectedProviderType}
+                      onChange={(event) => setSelectedProviderType(event.target.value)}
+                    >
+                      {catalog
+                        .filter((provider) => provider.deployment_modes.includes(draft.deployment_mode))
+                        .map((provider) => (
+                          <option key={provider.provider_type} value={provider.provider_type}>{provider.display_name}</option>
+                        ))}
+                    </select>
+                  </label>
+                  {selectedProvider ? (
+                    <div className="flex flex-wrap gap-2">
+                      <StatusBadge tone={selectedProvider.deployment_modes.includes("local") ? "info" : "warning"}>{selectedProvider.access_tier}</StatusBadge>
+                      <StatusBadge tone={policyTone(selectedProvider.sensitive_data_policy)}>{titleize(selectedProvider.sensitive_data_policy)}</StatusBadge>
+                    </div>
+                  ) : null}
+                  <label className="block space-y-1.5 text-sm font-medium text-ink">
+                    Connection name
+                    <Input value={draft.name} onChange={(event) => setDraft((current) => ({ ...current, name: event.target.value }))} maxLength={200} required />
+                  </label>
+                  {selectedProvider?.connection_fields.map((field) => (
+                    <label key={field.key} className="block space-y-1.5 text-sm font-medium text-ink">
+                      {field.label}{field.required ? "" : " (optional)"}
+                      <Input
+                        type={field.secret && !showSecrets ? "password" : field.type === "url" ? "url" : "text"}
+                        autoComplete={field.secret ? "new-password" : undefined}
+                        value={draft.values[field.key] ?? ""}
+                        onChange={(event) => setDraft((current) => ({
+                          ...current,
+                          values: { ...current.values, [field.key]: event.target.value }
+                        }))}
+                        required={field.required}
+                      />
+                      {field.help_text ? <span className="text-xs font-normal text-slate-500">{field.help_text}</span> : null}
+                    </label>
+                  ))}
+                  <p className="rounded-md bg-mist p-3 text-xs leading-5 text-slate-700">
+                    Connection settings are saved with this provider connection. Credentials use a
+                    separate encrypted field and are cleared from this form after submission.
+                  </p>
+                  {selectedProvider?.connection_fields.some((field) => field.secret) ? (
+                    <Button type="button" size="small" variant="ghost" onClick={() => setShowSecrets((current) => !current)}>
+                      {showSecrets ? <EyeOff className="mr-1 h-3.5 w-3.5" aria-hidden="true" /> : <Eye className="mr-1 h-3.5 w-3.5" aria-hidden="true" />}
+                      {showSecrets ? "Hide secret fields" : "Show secret fields"}
+                    </Button>
+                  ) : null}
+                  <label className="flex items-start gap-2 text-sm text-slate-700">
+                    <input
+                      type="checkbox"
+                      checked={draft.privacy_acknowledged}
+                      onChange={(event) => setDraft((current) => ({ ...current, privacy_acknowledged: event.target.checked }))}
+                      className="mt-1 h-4 w-4 accent-teal"
+                    />
+                    I understand whether retrieved context may leave this private environment.
+                  </label>
+                  <label className="flex items-start gap-2 text-sm text-slate-700">
+                    <input
+                      type="checkbox"
+                      checked={draft.allow_local_to_cloud_fallback}
+                      onChange={(event) => setDraft((current) => ({ ...current, allow_local_to_cloud_fallback: event.target.checked }))}
+                      className="mt-1 h-4 w-4 accent-teal"
+                    />
+                    Allow explicitly approved local-to-cloud fallback.
+                  </label>
+                  <label className="block space-y-1.5 text-sm font-medium text-ink">
+                    Sensitive-data policy
+                    <select
+                      className="h-10 w-full rounded-md border border-slate-300 bg-white px-3 text-sm text-ink focus:border-teal focus:outline-none focus:ring-2 focus:ring-teal/20"
+                      value={draft.sensitive_data_policy}
+                      onChange={(event) => setDraft((current) => ({ ...current, sensitive_data_policy: event.target.value as SensitiveDataPolicy }))}
+                    >
+                      {policyOptions.map((policy) => <option key={policy} value={policy}>{titleize(policy)}</option>)}
+                    </select>
+                  </label>
+                  <div className="grid gap-2 sm:grid-cols-2">
+                    <Button type="button" variant="secondary" onClick={() => void testConnection()} disabled={working !== null}>
+                      <FlaskConical className="mr-2 h-4 w-4" aria-hidden="true" />
+                      Test
+                    </Button>
+                    <Button type="submit" disabled={working !== null}>
+                      <Plus className="mr-2 h-4 w-4" aria-hidden="true" />
+                      Save connection
+                    </Button>
+                  </div>
+                </form>
+              ) : null}
+            </CardContent>
+          </Card>
+
+          <Card>
+            <CardHeader>
+              <div className="flex flex-wrap items-center justify-between gap-3">
+                <div>
+                  <p className="text-sm font-semibold text-teal">Embedding index migration</p>
+                  <h2 className="text-lg font-bold">Build, inspect, and activate</h2>
+                </div>
+                <Button type="button" size="small" variant="ghost" onClick={() => void loadEmbeddingIndexes()} disabled={working !== null}>
+                  <RefreshCw className="mr-1 h-3.5 w-3.5" aria-hidden="true" /> Refresh
+                </Button>
+              </div>
+            </CardHeader>
+            <CardContent className="space-y-4">
+              <p className="text-sm leading-6 text-slate-700">
+                Changing an embedding model creates a new index version. It must finish building and pass integrity checks before activation; active retrieval is never mixed with the candidate vectors.
+              </p>
+              <div className="flex flex-wrap items-end gap-3">
+                <label className="block space-y-1.5 text-sm font-medium text-ink">
+                  Expected dimensions
+                  <Input type="number" min="1" max="16384" value={rebuildDimensions} onChange={(event) => setRebuildDimensions(event.target.value)} className="w-40" />
+                </label>
+                <Button type="button" onClick={() => void rebuildEmbeddingIndex()} disabled={!runtimeProfileIds.embeddings || working !== null}>
+                  <RefreshCw className="mr-2 h-4 w-4" aria-hidden="true" /> Build new index
+                </Button>
+              </div>
+              {embeddingIndexes.length === 0 ? <p className="text-sm text-slate-600">No embedding index has been created yet.</p> : null}
+              <div className="space-y-2">
+                {embeddingIndexes.map((index) => (
+                  <div key={index.id} className="flex flex-wrap items-center justify-between gap-3 rounded-lg border border-slate-200 p-3 text-sm">
+                    <div>
+                      <p className="font-semibold text-ink">Index v{index.version} · {index.model}</p>
+                      <p className="mt-1 text-xs text-slate-600">{index.provider} · {index.dimensions.toLocaleString()} dimensions</p>
+                    </div>
+                    <div className="flex items-center gap-2">
+                      <StatusBadge tone={index.status === "active" ? "positive" : index.status === "failed" ? "danger" : "warning"}>{index.status}</StatusBadge>
+                      {index.status === "ready" ? (
+                        <Button type="button" size="small" onClick={() => void activateEmbeddingIndex(index)} disabled={working !== null}>Activate</Button>
+                      ) : null}
+                    </div>
+                  </div>
+                ))}
+              </div>
+            </CardContent>
+          </Card>
+
+          <Card>
+            <CardHeader>
+              <p className="text-sm font-semibold text-teal">Saved connections</p>
+              <h2 className="text-lg font-bold">Provider inventory</h2>
+            </CardHeader>
+            <CardContent className="space-y-2">
+              {connections.length === 0 ? <p className="text-sm text-slate-600">No provider connections are saved.</p> : null}
+              {connections.map((connection) => (
+                <div key={connection.id} className={cn("rounded-lg border p-3", selectedConnection?.id === connection.id ? "border-teal bg-teal/5" : "border-slate-200")}>
+                  <button type="button" className="w-full text-left" onClick={() => void selectConnection(connection)}>
+                    <div className="flex flex-wrap items-center justify-between gap-2">
+                      <p className="font-semibold text-ink">{connection.name}</p>
+                      <StatusBadge tone={connectionTone(connection.status)}>{connection.status}</StatusBadge>
+                    </div>
+                    <p className="mt-1 text-xs text-slate-600">{connection.provider_type} · {connection.deployment_mode}</p>
+                    <p className="mt-1 text-xs text-slate-500">Secret {connection.secret_hint ?? "not configured"}</p>
+                  </button>
+                  <div className="mt-2 flex justify-end">
+                    <Button type="button" size="small" variant="ghost" onClick={() => void deleteConnection(connection)} disabled={working !== null}>
+                      <Trash2 className="mr-1 h-3.5 w-3.5" aria-hidden="true" /> Delete
+                    </Button>
+                  </div>
+                </div>
+              ))}
+            </CardContent>
+          </Card>
+        </div>
+
+        <div className="space-y-6">
+          <Card>
+            <CardHeader>
+              <div className="flex flex-wrap items-center justify-between gap-3">
+                <div>
+                  <p className="text-sm font-semibold text-teal">5–7. Models</p>
+                  <h2 className="text-lg font-bold">Discover and validate capabilities</h2>
+                </div>
+                <Button type="button" variant="secondary" onClick={() => void discoverModels()} disabled={!selectedConnection || working !== null}>
+                  <RefreshCw className="mr-2 h-4 w-4" aria-hidden="true" /> Discover models
+                </Button>
+              </div>
+            </CardHeader>
+            <CardContent className="space-y-3">
+              {!selectedConnection ? <p className="text-sm text-slate-600">Select a saved connection to discover its models.</p> : null}
+              {selectedConnection && models.length === 0 ? <p className="text-sm text-slate-600">No models have been discovered for this connection.</p> : null}
+              {models.map((model) => (
+                <article key={model.id} className="rounded-lg border border-slate-200 p-4 text-sm">
+                  <div className="flex flex-wrap items-start justify-between gap-3">
+                    <div>
+                      <p className="font-semibold text-ink">{model.display_name}</p>
+                      <p className="mt-1 text-xs text-slate-500">{model.provider_model_id}</p>
+                    </div>
+                    <Button type="button" size="small" variant="secondary" onClick={() => void validateModel(model)} disabled={working !== null}>
+                      <ShieldCheck className="mr-1 h-3.5 w-3.5" aria-hidden="true" /> Validate
+                    </Button>
+                  </div>
+                  <div className="mt-3 flex flex-wrap gap-2 text-xs">
+                    {Object.entries(model.capabilities)
+                      .filter(([, value]) => value === true)
+                      .map(([capability]) => <StatusBadge key={capability} tone="info">{titleize(capability)}</StatusBadge>)}
+                    {model.embedding_dimensions ? <StatusBadge tone="neutral">{model.embedding_dimensions} dimensions</StatusBadge> : null}
+                    {model.context_window ? <StatusBadge tone="neutral">{model.context_window.toLocaleString()} context</StatusBadge> : null}
+                  </div>
+                </article>
+              ))}
+            </CardContent>
+          </Card>
+
+          <Card>
+            <CardHeader>
+              <p className="text-sm font-semibold text-teal">8–9. Model roles</p>
+              <h2 className="text-lg font-bold">Create a profile</h2>
+            </CardHeader>
+            <CardContent>
+              <form className="grid gap-4 md:grid-cols-2" onSubmit={(event) => void createProfile(event)}>
+                <label className="block space-y-1.5 text-sm font-medium text-ink">
+                  Profile name
+                  <Input value={profileName} onChange={(event) => setProfileName(event.target.value)} maxLength={200} required />
+                </label>
+                <label className="block space-y-1.5 text-sm font-medium text-ink">
+                  Role
+                  <select className="h-10 w-full rounded-md border border-slate-300 bg-white px-3 text-sm text-ink" value={profileRole} onChange={(event) => setProfileRole(event.target.value as typeof profileRole)}>
+                    {roleOptions.map((role) => <option key={role} value={role}>{titleize(role)}</option>)}
+                  </select>
+                </label>
+                <label className="block space-y-1.5 text-sm font-medium text-ink md:col-span-2">
+                  Model
+                  <select className="h-10 w-full rounded-md border border-slate-300 bg-white px-3 text-sm text-ink" value={profileModelId} onChange={(event) => setProfileModelId(event.target.value)}>
+                    <option value="">Select a discovered model</option>
+                    {models.map((model) => <option key={model.id} value={model.provider_model_id}>{model.display_name}</option>)}
+                  </select>
+                </label>
+                <label className="block space-y-1.5 text-sm font-medium text-ink md:col-span-2">
+                  Settings JSON (optional)
+                  <Textarea value={profileSettingsText} onChange={(event) => setProfileSettingsText(event.target.value)} placeholder={'{"temperature": 0, "max_output_tokens": 800}'} className="min-h-20" />
+                </label>
+                <div className="md:col-span-2">
+                  <Button type="submit" disabled={!selectedConnection || !profileModelId || working !== null}>
+                    <Plus className="mr-2 h-4 w-4" aria-hidden="true" /> Create profile
+                  </Button>
+                </div>
+              </form>
+              {profiles.length > 0 ? (
+                <div className="mt-5 space-y-2">
+                  <p className="text-sm font-semibold text-ink">Saved model profiles</p>
+                  {profiles.map((profile) => <p key={profile.id} className="rounded-md bg-mist px-3 py-2 text-sm text-slate-700">{profile.name} · {titleize(profile.role)} · {profile.provider_model_id}</p>)}
+                </div>
+              ) : null}
+            </CardContent>
+          </Card>
+
+          <Card>
+            <CardHeader>
+              <p className="text-sm font-semibold text-teal">10–12. Runtime configuration</p>
+              <h2 className="text-lg font-bold">Validate, review privacy, and activate</h2>
+            </CardHeader>
+            <CardContent className="space-y-5">
+              <div className="grid gap-4 md:grid-cols-2">
+                <label className="block space-y-1.5 text-sm font-medium text-ink">
+                  Runtime mode
+                  <select className="h-10 w-full rounded-md border border-slate-300 bg-white px-3 text-sm text-ink" value={runtimeMode} onChange={(event) => setRuntimeMode(event.target.value as DeploymentMode)}>
+                    {(["local", "cloud", "hybrid"] as DeploymentMode[]).map((mode) => <option key={mode} value={mode}>{titleize(mode)}</option>)}
+                  </select>
+                </label>
+                <div className="rounded-lg bg-mist p-3 text-sm text-slate-700">
+                  <p className="font-semibold text-ink">Current status</p>
+                  <p className="mt-1">{currentConfig ? `Version ${currentConfig.version} · ${titleize(currentConfig.deployment_mode)}` : "No runtime configuration is active."}</p>
+                </div>
+              </div>
+              <div className="grid gap-4 md:grid-cols-2">
+                {providerRoles.map((role) => {
+                  const matchingProfiles = profileChoices(role);
+                  return (
+                    <label key={role} className="block space-y-1.5 text-sm font-medium text-ink">
+                      {titleize(role)} profile{role === "generation" || role === "embeddings" ? " (required)" : ""}
+                      <select className="h-10 w-full rounded-md border border-slate-300 bg-white px-3 text-sm text-ink" value={runtimeProfileIds[role] ?? ""} onChange={(event) => setRuntimeProfileIds((current) => ({ ...current, [role]: event.target.value }))}>
+                        <option value="">Not selected</option>
+                        {matchingProfiles.map((profile) => <option key={profile.id} value={profile.id}>{profile.name}</option>)}
+                      </select>
+                    </label>
+                  );
+                })}
+              </div>
+              <label className="flex items-start gap-2 text-sm leading-6 text-slate-700">
+                <input type="checkbox" checked={runtimeAcknowledged} onChange={(event) => setRuntimeAcknowledged(event.target.checked)} className="mt-1 h-4 w-4 accent-teal" />
+                I approve the selected privacy scope and understand when retrieved context may leave the private environment.
+              </label>
+              <label className="flex items-start gap-2 text-sm leading-6 text-slate-700">
+                <input type="checkbox" checked={runtimeFallback} onChange={(event) => setRuntimeFallback(event.target.checked)} className="mt-1 h-4 w-4 accent-teal" />
+                Allow approved local-to-cloud fallback for new requests only.
+              </label>
+              {validation ? (
+                <section className={cn("rounded-lg p-4 text-sm", validation.valid ? "bg-emerald-50 text-emerald-800" : "bg-amber-50 text-amber-900")}>
+                  <p className="font-semibold">{validation.valid ? "Configuration is valid" : "Configuration needs attention"}</p>
+                  {validation.embedding_index_status ? <p className="mt-1">Embedding index: {validation.embedding_index_status}</p> : null}
+                  {validation.errors.length > 0 ? <ul className="mt-2 list-disc space-y-1 pl-5">{validation.errors.map((item) => <li key={item}>{item}</li>)}</ul> : null}
+                </section>
+              ) : null}
+              <div className="flex flex-wrap gap-3">
+                <Button type="button" variant="secondary" onClick={() => void validateRuntime()} disabled={working !== null}>
+                  <FlaskConical className="mr-2 h-4 w-4" aria-hidden="true" /> Validate configuration
+                </Button>
+                <Button type="button" onClick={() => void activateRuntime()} disabled={working !== null || !validation?.valid}>
+                  <CheckCircle2 className="mr-2 h-4 w-4" aria-hidden="true" /> Activate immutable version
+                </Button>
+              </div>
+            </CardContent>
+          </Card>
+
+          <Card>
+            <CardHeader>
+              <p className="text-sm font-semibold text-teal">Configuration history</p>
+              <h2 className="text-lg font-bold">Rollback only to validated versions</h2>
+            </CardHeader>
+            <CardContent className="space-y-3">
+              {history.length === 0 ? <p className="text-sm text-slate-600">No configuration versions have been activated.</p> : null}
+              {history.map((configuration) => (
+                <div key={configuration.id} className="flex flex-wrap items-center justify-between gap-3 rounded-lg border border-slate-200 p-3 text-sm">
+                  <div>
+                    <p className="font-semibold text-ink">Version {configuration.version}</p>
+                    <p className="mt-1 text-xs text-slate-600">{titleize(configuration.deployment_mode)} · activated {formatDateTime(configuration.activated_at)}</p>
+                  </div>
+                  <Button type="button" size="small" variant="secondary" onClick={() => void rollback(configuration.version)} disabled={working !== null || currentConfig?.version === configuration.version}>
+                    <RotateCcw className="mr-1 h-3.5 w-3.5" aria-hidden="true" /> Roll back
+                  </Button>
+                </div>
+              ))}
+            </CardContent>
+          </Card>
+        </div>
+      </div>
+    </div>
+  );
+}

@@ -1,0 +1,398 @@
+"use client";
+
+import { FormEvent, useCallback, useEffect, useMemo, useState } from "react";
+import { CheckCircle2, ClipboardPenLine, LockKeyhole, Send, UserCheck, XCircle } from "lucide-react";
+
+import { useAuth } from "@/components/auth-provider";
+import { Button } from "@/components/ui/button";
+import { Card, CardContent, CardHeader } from "@/components/ui/card";
+import { StatusBadge } from "@/components/ui/status-badge";
+import { Textarea } from "@/components/ui/textarea";
+import { apiRequest, isApiError } from "@/lib/api";
+import { conversationStateLabel, evidenceLabelText, formatDateTime } from "@/lib/presentation";
+import type {
+  AgentQueueItem,
+  AgentQueueResponse,
+  Conversation,
+  ConversationMessage,
+  ConversationMessagesResponse,
+  ConversationWithEventResponse
+} from "@/lib/types";
+import { cn } from "@/lib/utils";
+
+function mergeMessages(messages: ConversationMessage[], incoming: ConversationMessage[]) {
+  const all = new Map(messages.map((message) => [message.id, message]));
+  incoming.forEach((message) => all.set(message.id, message));
+  return [...all.values()].sort((left, right) => left.created_at.localeCompare(right.created_at));
+}
+
+function messageStyle(message: ConversationMessage): string {
+  if (message.visibility === "internal") {
+    return "border-violet-200 bg-violet-50";
+  }
+  if (message.sender_type === "patient") {
+    return "border-teal-100 bg-teal-50";
+  }
+  if (message.sender_type === "agent") {
+    return "border-indigo-100 bg-indigo-50";
+  }
+  if (message.sender_type === "system") {
+    return "border-amber-100 bg-amber-50";
+  }
+  return "border-slate-200 bg-white";
+}
+
+function senderLabel(message: ConversationMessage): string {
+  if (message.visibility === "internal") {
+    return "Internal note";
+  }
+  if (message.sender_type === "patient") {
+    return "Patient";
+  }
+  if (message.sender_type === "agent") {
+    return message.sender_name ?? "Healthcare representative";
+  }
+  if (message.sender_type === "system") {
+    return "System event";
+  }
+  return "Cura AI";
+}
+
+export function AgentConsole() {
+  const { session } = useAuth();
+  const [queue, setQueue] = useState<AgentQueueItem[]>([]);
+  const [selected, setSelected] = useState<Conversation | null>(null);
+  const [messages, setMessages] = useState<ConversationMessage[]>([]);
+  const [reply, setReply] = useState("");
+  const [note, setNote] = useState("");
+  const [loading, setLoading] = useState(true);
+  const [working, setWorking] = useState<string | null>(null);
+  const [error, setError] = useState<string | null>(null);
+
+  const accessToken = session?.accessToken;
+
+  const loadQueue = useCallback(async () => {
+    if (!accessToken) {
+      return;
+    }
+    const response = await apiRequest<AgentQueueResponse>("/agent/queue", { accessToken });
+    setQueue(response.items);
+  }, [accessToken]);
+
+  const loadTranscript = useCallback(
+    async (conversationId: string) => {
+      if (!accessToken) {
+        return;
+      }
+      const response = await apiRequest<ConversationMessagesResponse>(
+        `/agent/conversations/${conversationId}/messages`,
+        { accessToken }
+      );
+      setSelected(response.conversation);
+      setMessages((current) => mergeMessages(current, response.items));
+    },
+    [accessToken]
+  );
+
+  useEffect(() => {
+    if (!accessToken) {
+      return;
+    }
+    setLoading(true);
+    void loadQueue()
+      .catch((requestError: unknown) => {
+        setError(isApiError(requestError) ? requestError.message : "Unable to load the escalation queue.");
+      })
+      .finally(() => setLoading(false));
+  }, [accessToken, loadQueue]);
+
+  useEffect(() => {
+    if (!accessToken) {
+      return;
+    }
+    const intervalId = window.setInterval(() => {
+      void loadQueue().catch(() => undefined);
+      if (selected) {
+        void loadTranscript(selected.id).catch(() => undefined);
+      }
+    }, 4_000);
+    return () => window.clearInterval(intervalId);
+  }, [accessToken, loadQueue, loadTranscript, selected]);
+
+  const selectedQueueItem = useMemo(
+    () => queue.find((item) => item.conversation.id === selected?.id) ?? null,
+    [queue, selected?.id]
+  );
+  const canReply =
+    selected?.state === "HUMAN_ACTIVE" && selected.assigned_agent?.id === session?.user.id;
+  const canClaim = selected?.state === "HUMAN_QUEUED";
+
+  async function chooseConversation(item: AgentQueueItem) {
+    setError(null);
+    setSelected(item.conversation);
+    setMessages([]);
+    try {
+      await loadTranscript(item.conversation.id);
+    } catch (requestError) {
+      setError(isApiError(requestError) ? requestError.message : "Unable to load the conversation.");
+    }
+  }
+
+  async function claimConversation() {
+    if (!selected || !accessToken) {
+      return;
+    }
+    setWorking("claim");
+    setError(null);
+    try {
+      const response = await apiRequest<ConversationWithEventResponse>(
+        `/agent/conversations/${selected.id}/claim`,
+        { method: "POST", accessToken, json: { expected_version: selected.version } }
+      );
+      setSelected(response.conversation);
+      await Promise.all([loadQueue(), loadTranscript(selected.id)]);
+    } catch (requestError) {
+      setError(
+        isApiError(requestError) && requestError.code === "CONFLICT"
+          ? "Another representative claimed this conversation or it changed. The queue has been refreshed."
+          : isApiError(requestError)
+            ? requestError.message
+            : "Unable to claim the conversation."
+      );
+      void loadQueue().catch(() => undefined);
+    } finally {
+      setWorking(null);
+    }
+  }
+
+  async function sendAgentContent(
+    event: FormEvent<HTMLFormElement>,
+    kind: "messages" | "notes",
+    content: string,
+    reset: () => void
+  ) {
+    event.preventDefault();
+    if (!selected || !accessToken || !content.trim() || !canReply) {
+      return;
+    }
+    setWorking(kind);
+    setError(null);
+    try {
+      await apiRequest(`/agent/conversations/${selected.id}/${kind}`, {
+        method: "POST",
+        accessToken,
+        json: { content: content.trim() }
+      });
+      reset();
+      await loadTranscript(selected.id);
+    } catch (requestError) {
+      setError(isApiError(requestError) ? requestError.message : "Unable to save that response.");
+    } finally {
+      setWorking(null);
+    }
+  }
+
+  async function transition(action: "return-to-ai" | "close") {
+    if (!selected || !accessToken || !canReply) {
+      return;
+    }
+    setWorking(action);
+    setError(null);
+    try {
+      const response = await apiRequest<ConversationWithEventResponse>(
+        `/agent/conversations/${selected.id}/${action}`,
+        { method: "POST", accessToken, json: { expected_version: selected.version } }
+      );
+      setSelected(response.conversation);
+      await Promise.all([loadQueue(), loadTranscript(selected.id)]);
+    } catch (requestError) {
+      setError(isApiError(requestError) ? requestError.message : "Unable to update ownership.");
+    } finally {
+      setWorking(null);
+    }
+  }
+
+  return (
+    <div className="space-y-5">
+      <div>
+        <p className="text-sm font-semibold text-teal">Human representative workspace</p>
+        <h1 className="mt-1 text-2xl font-bold text-ink">Escalation console</h1>
+        <p className="mt-2 text-sm leading-6 text-slate-700">
+          Claiming is server-controlled and atomic. Cura cannot reply while a representative owns a conversation.
+        </p>
+      </div>
+
+      {error ? (
+        <p role="alert" className="rounded-lg bg-red-50 p-4 text-sm text-red-800">
+          {error}
+        </p>
+      ) : null}
+
+      <div className="grid gap-5 xl:grid-cols-[18rem_minmax(0,1fr)_19rem]">
+        <Card className="min-h-80">
+          <CardHeader>
+            <p className="text-sm font-semibold text-teal">Queue</p>
+            <h2 className="text-lg font-bold">Awaiting representative</h2>
+          </CardHeader>
+          <CardContent className="space-y-2">
+            {loading ? <p className="text-sm text-slate-600">Loading queue…</p> : null}
+            {!loading && queue.length === 0 ? (
+              <p className="text-sm leading-6 text-slate-600">No conversations are awaiting claim.</p>
+            ) : null}
+            {queue.map((item) => (
+              <button
+                key={item.conversation.id}
+                type="button"
+                onClick={() => void chooseConversation(item)}
+                className={cn(
+                  "w-full rounded-lg border p-3 text-left text-sm transition focus:outline-none focus:ring-2 focus:ring-teal",
+                  selected?.id === item.conversation.id
+                    ? "border-teal bg-teal/5"
+                    : "border-slate-200 hover:border-teal/50"
+                )}
+              >
+                <div className="flex items-start justify-between gap-2">
+                  <p className="font-semibold text-ink">{item.user_display_name}</p>
+                  <StatusBadge tone="warning">{item.risk_category ?? "handoff"}</StatusBadge>
+                </div>
+                <p className="mt-2 line-clamp-2 text-xs leading-5 text-slate-600">
+                  {item.last_message_preview ?? "No patient message preview available."}
+                </p>
+                <p className="mt-2 text-xs text-slate-500">Waiting since {formatDateTime(item.waiting_since)}</p>
+              </button>
+            ))}
+          </CardContent>
+        </Card>
+
+        <Card className="min-h-80">
+          <CardHeader>
+            <div className="flex flex-wrap items-center justify-between gap-3">
+              <div>
+                <p className="text-sm font-semibold text-teal">Transcript</p>
+                <h2 className="text-lg font-bold">
+                  {selectedQueueItem?.user_display_name ?? selected?.assigned_agent?.display_name ?? "Select a conversation"}
+                </h2>
+              </div>
+              {selected ? <StatusBadge tone={selected.state === "HUMAN_ACTIVE" ? "info" : "warning"}>{conversationStateLabel(selected.state)}</StatusBadge> : null}
+            </div>
+          </CardHeader>
+          <CardContent className="space-y-3">
+            {!selected ? (
+              <p className="text-sm leading-6 text-slate-600">Choose an item in the queue to review its full permitted transcript.</p>
+            ) : null}
+            {selected ? (
+              <div className="space-y-3">
+                {messages.map((message) => (
+                  <article key={message.id} className={cn("rounded-lg border p-3 text-sm", messageStyle(message))}>
+                    <div className="flex flex-wrap items-center justify-between gap-2">
+                      <p className="font-semibold text-ink">{senderLabel(message)}</p>
+                      <time className="text-xs text-slate-500">{formatDateTime(message.created_at)}</time>
+                    </div>
+                    <p className="mt-2 whitespace-pre-wrap leading-6 text-slate-800">{message.content}</p>
+                    {evidenceLabelText(message.evidence_label) ? (
+                      <p className="mt-2 text-xs font-semibold text-slate-600">
+                        {evidenceLabelText(message.evidence_label)}
+                      </p>
+                    ) : null}
+                    {message.citations.length > 0 ? (
+                      <details className="mt-2 text-xs text-slate-700">
+                        <summary className="cursor-pointer font-semibold">Sources ({message.citations.length})</summary>
+                        <ul className="mt-2 space-y-1">
+                          {message.citations.map((citation) => (
+                            <li key={citation.id}>
+                              {citation.document_title}
+                              {citation.page_number ? `, page ${citation.page_number}` : ""}
+                            </li>
+                          ))}
+                        </ul>
+                      </details>
+                    ) : null}
+                  </article>
+                ))}
+              </div>
+            ) : null}
+          </CardContent>
+        </Card>
+
+        <div className="space-y-5">
+          <Card>
+            <CardHeader>
+              <p className="text-sm font-semibold text-teal">Ownership</p>
+              <h2 className="text-lg font-bold">Conversation controls</h2>
+            </CardHeader>
+            <CardContent className="space-y-3">
+              <Button className="w-full" type="button" onClick={claimConversation} disabled={!canClaim || working !== null}>
+                <UserCheck className="mr-2 h-4 w-4" aria-hidden="true" />
+                {working === "claim" ? "Claiming…" : "Claim conversation"}
+              </Button>
+              <Button
+                className="w-full"
+                variant="secondary"
+                type="button"
+                onClick={() => void transition("return-to-ai")}
+                disabled={!canReply || working !== null}
+              >
+                <CheckCircle2 className="mr-2 h-4 w-4" aria-hidden="true" />
+                Return to AI
+              </Button>
+              <Button
+                className="w-full"
+                variant="secondary"
+                type="button"
+                onClick={() => void transition("close")}
+                disabled={!canReply || working !== null}
+              >
+                <XCircle className="mr-2 h-4 w-4" aria-hidden="true" />
+                Close conversation
+              </Button>
+              {!canReply && selected?.state === "HUMAN_ACTIVE" ? (
+                <p className="flex gap-2 text-xs leading-5 text-slate-600">
+                  <LockKeyhole className="mt-0.5 h-3.5 w-3.5 shrink-0" aria-hidden="true" />
+                  Only the assigned representative may send patient-visible replies or transfer ownership.
+                </p>
+              ) : null}
+            </CardContent>
+          </Card>
+
+          <Card>
+            <CardHeader>
+              <p className="text-sm font-semibold text-teal">Reply</p>
+              <h2 className="text-lg font-bold">Patient-visible message</h2>
+            </CardHeader>
+            <CardContent>
+              <form
+                className="space-y-3"
+                onSubmit={(event) => void sendAgentContent(event, "messages", reply, () => setReply(""))}
+              >
+                <Textarea value={reply} onChange={(event) => setReply(event.target.value)} disabled={!canReply || working !== null} />
+                <Button type="submit" className="w-full" disabled={!canReply || !reply.trim() || working !== null}>
+                  <Send className="mr-2 h-4 w-4" aria-hidden="true" />
+                  Send reply
+                </Button>
+              </form>
+            </CardContent>
+          </Card>
+
+          <Card>
+            <CardHeader>
+              <p className="text-sm font-semibold text-teal">Internal note</p>
+              <h2 className="text-lg font-bold">Not visible to patient</h2>
+            </CardHeader>
+            <CardContent>
+              <form
+                className="space-y-3"
+                onSubmit={(event) => void sendAgentContent(event, "notes", note, () => setNote(""))}
+              >
+                <Textarea value={note} onChange={(event) => setNote(event.target.value)} disabled={!canReply || working !== null} />
+                <Button type="submit" variant="secondary" className="w-full" disabled={!canReply || !note.trim() || working !== null}>
+                  <ClipboardPenLine className="mr-2 h-4 w-4" aria-hidden="true" />
+                  Save internal note
+                </Button>
+              </form>
+            </CardContent>
+          </Card>
+        </div>
+      </div>
+    </div>
+  );
+}

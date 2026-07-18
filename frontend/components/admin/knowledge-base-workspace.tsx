@@ -1,0 +1,427 @@
+"use client";
+
+import { ChangeEvent, FormEvent, useCallback, useEffect, useMemo, useState } from "react";
+import { RefreshCw, Search, Trash2, Upload, XCircle } from "lucide-react";
+
+import { useAuth } from "@/components/auth-provider";
+import { Button } from "@/components/ui/button";
+import { Card, CardContent, CardHeader } from "@/components/ui/card";
+import { Input } from "@/components/ui/input";
+import { StatusBadge } from "@/components/ui/status-badge";
+import { Textarea } from "@/components/ui/textarea";
+import { apiRequest, isApiError } from "@/lib/api";
+import { formatDateTime } from "@/lib/presentation";
+import type {
+  DocumentListResponse,
+  DocumentPreview,
+  DocumentResponse,
+  KnowledgeDocument,
+  RetrievalTestResponse
+} from "@/lib/types";
+import { cn } from "@/lib/utils";
+
+function statusTone(status: KnowledgeDocument["status"]): "positive" | "warning" | "danger" | "neutral" {
+  if (status === "ready") {
+    return "positive";
+  }
+  if (status === "failed") {
+    return "danger";
+  }
+  if (status === "queued" || status === "processing") {
+    return "warning";
+  }
+  return "neutral";
+}
+
+export function KnowledgeBaseWorkspace() {
+  const { session } = useAuth();
+  const [documents, setDocuments] = useState<KnowledgeDocument[]>([]);
+  const [selectedDocument, setSelectedDocument] = useState<KnowledgeDocument | null>(null);
+  const [preview, setPreview] = useState<DocumentPreview | null>(null);
+  const [file, setFile] = useState<File | null>(null);
+  const [title, setTitle] = useState("");
+  const [collection, setCollection] = useState("default");
+  const [language, setLanguage] = useState("");
+  const [query, setQuery] = useState("");
+  const [results, setResults] = useState<RetrievalTestResponse | null>(null);
+  const [loading, setLoading] = useState(true);
+  const [working, setWorking] = useState<string | null>(null);
+  const [error, setError] = useState<string | null>(null);
+
+  const accessToken = session?.accessToken;
+  const hasActiveIngestion = useMemo(
+    () => documents.some((document) => document.status === "queued" || document.status === "processing"),
+    [documents]
+  );
+
+  const loadDocuments = useCallback(async () => {
+    if (!accessToken) {
+      return;
+    }
+    const response = await apiRequest<DocumentListResponse>("/documents", { accessToken });
+    setDocuments(response.items);
+    setSelectedDocument((current) =>
+      current ? response.items.find((document) => document.id === current.id) ?? null : current
+    );
+  }, [accessToken]);
+
+  useEffect(() => {
+    if (!accessToken) {
+      return;
+    }
+    setLoading(true);
+    void loadDocuments()
+      .catch((requestError: unknown) => {
+        setError(isApiError(requestError) ? requestError.message : "Unable to load documents.");
+      })
+      .finally(() => setLoading(false));
+  }, [accessToken, loadDocuments]);
+
+  useEffect(() => {
+    if (!hasActiveIngestion) {
+      return;
+    }
+    const intervalId = window.setInterval(() => {
+      void loadDocuments().catch(() => undefined);
+    }, 3_000);
+    return () => window.clearInterval(intervalId);
+  }, [hasActiveIngestion, loadDocuments]);
+
+  async function selectDocument(document: KnowledgeDocument) {
+    if (!accessToken) {
+      return;
+    }
+    setSelectedDocument(document);
+    setPreview(null);
+    setError(null);
+    try {
+      const response = await apiRequest<DocumentPreview>(`/documents/${document.id}/preview`, { accessToken });
+      setPreview(response);
+    } catch (requestError) {
+      setError(isApiError(requestError) ? requestError.message : "Unable to load the document preview.");
+    }
+  }
+
+  function chooseFile(event: ChangeEvent<HTMLInputElement>) {
+    setFile(event.target.files?.[0] ?? null);
+  }
+
+  async function uploadDocument(event: FormEvent<HTMLFormElement>) {
+    event.preventDefault();
+    if (!file || !accessToken) {
+      setError("Choose a document before uploading.");
+      return;
+    }
+
+    setWorking("upload");
+    setError(null);
+    const formData = new FormData();
+    formData.set("file", file);
+    formData.set("title", title);
+    formData.set("collection", collection || "default");
+    if (language.trim()) {
+      formData.set("language", language.trim());
+    }
+
+    try {
+      const response = await apiRequest<DocumentResponse>("/documents", {
+        method: "POST",
+        accessToken,
+        body: formData
+      });
+      setDocuments((current) => [response.document, ...current]);
+      setFile(null);
+      setTitle("");
+      setLanguage("");
+      await selectDocument(response.document);
+    } catch (requestError) {
+      setError(isApiError(requestError) ? requestError.message : "Unable to upload the document.");
+    } finally {
+      setWorking(null);
+    }
+  }
+
+  async function updateDocument(document: KnowledgeDocument, action: "reindex" | "disable") {
+    if (!accessToken) {
+      return;
+    }
+    setWorking(`${action}-${document.id}`);
+    setError(null);
+    try {
+      const response = await apiRequest<DocumentResponse>(`/documents/${document.id}/${action}`, {
+        method: "POST",
+        accessToken
+      });
+      setDocuments((current) =>
+        current.map((item) => (item.id === response.document.id ? response.document : item))
+      );
+      setSelectedDocument((current) =>
+        current?.id === response.document.id ? response.document : current
+      );
+      if (action === "reindex") {
+        setPreview(null);
+      }
+    } catch (requestError) {
+      setError(isApiError(requestError) ? requestError.message : "Unable to update the document.");
+    } finally {
+      setWorking(null);
+    }
+  }
+
+  async function deleteDocument(document: KnowledgeDocument) {
+    if (!accessToken || !window.confirm(`Delete ${document.title}? This cannot be undone.`)) {
+      return;
+    }
+    setWorking(`delete-${document.id}`);
+    setError(null);
+    try {
+      await apiRequest<void>(`/documents/${document.id}`, { method: "DELETE", accessToken });
+      setDocuments((current) => current.filter((item) => item.id !== document.id));
+      if (selectedDocument?.id === document.id) {
+        setSelectedDocument(null);
+        setPreview(null);
+      }
+    } catch (requestError) {
+      setError(isApiError(requestError) ? requestError.message : "Unable to delete the document.");
+    } finally {
+      setWorking(null);
+    }
+  }
+
+  async function testRetrieval(event: FormEvent<HTMLFormElement>) {
+    event.preventDefault();
+    if (!accessToken || !query.trim()) {
+      return;
+    }
+    setWorking("retrieval");
+    setError(null);
+    try {
+      const response = await apiRequest<RetrievalTestResponse>("/retrieval/test", {
+        method: "POST",
+        accessToken,
+        json: { query: query.trim(), top_k: 5 }
+      });
+      setResults(response);
+    } catch (requestError) {
+      setError(isApiError(requestError) ? requestError.message : "Unable to test retrieval.");
+    } finally {
+      setWorking(null);
+    }
+  }
+
+  return (
+    <div className="space-y-6">
+      <div>
+        <p className="text-sm font-semibold text-teal">Knowledge base administration</p>
+        <h1 className="mt-1 text-2xl font-bold text-ink">Private document ingestion</h1>
+        <p className="mt-2 text-sm leading-6 text-slate-700">
+          Upload supported private documents, inspect provenance-preserving chunks, and test retrieval before using material in patient conversations.
+        </p>
+      </div>
+
+      {error ? (
+        <p role="alert" className="rounded-lg bg-red-50 p-4 text-sm text-red-800">
+          {error}
+        </p>
+      ) : null}
+
+      <div className="grid gap-6 xl:grid-cols-[22rem_minmax(0,1fr)]">
+        <div className="space-y-6">
+          <Card>
+            <CardHeader>
+              <p className="text-sm font-semibold text-teal">Upload</p>
+              <h2 className="text-lg font-bold">Add a source document</h2>
+            </CardHeader>
+            <CardContent>
+              <form className="space-y-4" onSubmit={(event) => void uploadDocument(event)}>
+                <label className="block space-y-1.5 text-sm font-medium text-ink">
+                  File
+                  <Input
+                    type="file"
+                    accept=".pdf,.docx,.md,.markdown,.html,.htm,.txt,application/pdf,application/vnd.openxmlformats-officedocument.wordprocessingml.document,text/plain,text/markdown,text/html"
+                    onChange={chooseFile}
+                    required
+                  />
+                </label>
+                <label className="block space-y-1.5 text-sm font-medium text-ink">
+                  Display title (optional)
+                  <Input value={title} onChange={(event) => setTitle(event.target.value)} maxLength={500} />
+                </label>
+                <label className="block space-y-1.5 text-sm font-medium text-ink">
+                  Collection
+                  <Input value={collection} onChange={(event) => setCollection(event.target.value)} maxLength={120} required />
+                </label>
+                <label className="block space-y-1.5 text-sm font-medium text-ink">
+                  Language (optional)
+                  <Input value={language} onChange={(event) => setLanguage(event.target.value)} maxLength={32} placeholder="en" />
+                </label>
+                <Button type="submit" className="w-full" disabled={working !== null}>
+                  <Upload className="mr-2 h-4 w-4" aria-hidden="true" />
+                  {working === "upload" ? "Uploading…" : "Upload document"}
+                </Button>
+              </form>
+            </CardContent>
+          </Card>
+
+          <Card>
+            <CardHeader>
+              <p className="text-sm font-semibold text-teal">Retrieval test</p>
+              <h2 className="text-lg font-bold">Inspect ranked evidence</h2>
+            </CardHeader>
+            <CardContent>
+              <form className="space-y-3" onSubmit={(event) => void testRetrieval(event)}>
+                <Textarea value={query} onChange={(event) => setQuery(event.target.value)} placeholder="Ask a known question about the documents…" />
+                <Button type="submit" className="w-full" disabled={working !== null || !query.trim()}>
+                  <Search className="mr-2 h-4 w-4" aria-hidden="true" />
+                  Test retrieval
+                </Button>
+              </form>
+            </CardContent>
+          </Card>
+        </div>
+
+        <div className="space-y-6">
+          <Card>
+            <CardHeader>
+              <div className="flex flex-wrap items-center justify-between gap-3">
+                <div>
+                  <p className="text-sm font-semibold text-teal">Documents</p>
+                  <h2 className="text-lg font-bold">Ingestion status</h2>
+                </div>
+                {hasActiveIngestion ? <StatusBadge tone="warning">Polling active jobs</StatusBadge> : null}
+              </div>
+            </CardHeader>
+            <CardContent className="overflow-x-auto">
+              {loading ? <p className="text-sm text-slate-600">Loading documents…</p> : null}
+              {!loading && documents.length === 0 ? (
+                <p className="text-sm leading-6 text-slate-600">No documents have been uploaded yet.</p>
+              ) : null}
+              {documents.length > 0 ? (
+                <table className="min-w-full text-left text-sm">
+                  <thead className="border-b border-slate-200 text-xs uppercase tracking-wide text-slate-500">
+                    <tr>
+                      <th className="px-2 py-3 font-semibold">Document</th>
+                      <th className="px-2 py-3 font-semibold">Status</th>
+                      <th className="px-2 py-3 font-semibold">Provenance</th>
+                      <th className="px-2 py-3 font-semibold">Indexed</th>
+                      <th className="px-2 py-3 font-semibold">Actions</th>
+                    </tr>
+                  </thead>
+                  <tbody>
+                    {documents.map((document) => (
+                      <tr
+                        key={document.id}
+                        className={cn(
+                          "border-b border-slate-100 align-top",
+                          selectedDocument?.id === document.id ? "bg-teal/5" : ""
+                        )}
+                      >
+                        <td className="px-2 py-3">
+                          <button type="button" onClick={() => void selectDocument(document)} className="text-left focus:outline-none focus:ring-2 focus:ring-teal">
+                            <p className="font-semibold text-ink">{document.title}</p>
+                            <p className="mt-1 text-xs text-slate-500">{document.filename} · version {document.version}</p>
+                            <p className="mt-1 text-xs text-slate-500">Checksum {document.checksum.slice(0, 12)}…</p>
+                          </button>
+                        </td>
+                        <td className="px-2 py-3">
+                          <StatusBadge tone={statusTone(document.status)}>{document.status}</StatusBadge>
+                          {document.failure_reason ? <p className="mt-2 max-w-48 text-xs leading-5 text-red-700">{document.failure_reason}</p> : null}
+                        </td>
+                        <td className="px-2 py-3 text-xs leading-5 text-slate-600">
+                          <p>{document.page_count ?? "—"} pages · {document.chunk_count ?? "—"} chunks</p>
+                          <p>{document.parser_name ?? "Parser pending"}</p>
+                          <p>Index {document.embedding_index_version ?? "—"}</p>
+                        </td>
+                        <td className="px-2 py-3 text-xs text-slate-600">{formatDateTime(document.indexed_at)}</td>
+                        <td className="px-2 py-3">
+                          <div className="flex flex-wrap gap-2">
+                            <Button type="button" size="small" variant="secondary" onClick={() => void updateDocument(document, "reindex")} disabled={working !== null || document.status === "disabled"}>
+                              <RefreshCw className="mr-1 h-3.5 w-3.5" aria-hidden="true" />
+                              Reindex
+                            </Button>
+                            <Button type="button" size="small" variant="ghost" onClick={() => void updateDocument(document, "disable")} disabled={working !== null || document.status === "disabled"}>
+                              <XCircle className="mr-1 h-3.5 w-3.5" aria-hidden="true" />
+                              Disable
+                            </Button>
+                            <Button type="button" size="small" variant="ghost" onClick={() => void deleteDocument(document)} disabled={working !== null}>
+                              <Trash2 className="mr-1 h-3.5 w-3.5" aria-hidden="true" />
+                              Delete
+                            </Button>
+                          </div>
+                        </td>
+                      </tr>
+                    ))}
+                  </tbody>
+                </table>
+              ) : null}
+            </CardContent>
+          </Card>
+
+          {selectedDocument ? (
+            <Card>
+              <CardHeader>
+                <p className="text-sm font-semibold text-teal">Document detail</p>
+                <h2 className="text-lg font-bold">{selectedDocument.title}</h2>
+              </CardHeader>
+              <CardContent className="space-y-5">
+                {!preview ? <p className="text-sm text-slate-600">Loading extracted text and chunk previews…</p> : null}
+                {preview ? (
+                  <>
+                    <details>
+                      <summary className="cursor-pointer text-sm font-semibold text-ink">Extracted text preview</summary>
+                      <pre className="mt-3 max-h-72 overflow-auto whitespace-pre-wrap rounded-lg bg-mist p-4 text-xs leading-5 text-slate-700">{preview.extracted_text || "No extracted text is available yet."}</pre>
+                    </details>
+                    <section>
+                      <h3 className="text-sm font-semibold text-ink">Chunk previews</h3>
+                      <div className="mt-3 space-y-3">
+                        {preview.chunks.map((chunk) => (
+                          <article key={chunk.id} className="rounded-lg border border-slate-200 p-3 text-sm">
+                            <p className="font-semibold text-ink">
+                              Chunk {chunk.chunk_index}
+                              {chunk.page_number ? ` · page ${chunk.page_number}` : ""}
+                              {chunk.section_title ? ` · ${chunk.section_title}` : ""}
+                            </p>
+                            <p className="mt-1 text-xs text-slate-500">{chunk.token_count} tokens</p>
+                            <p className="mt-2 whitespace-pre-wrap leading-6 text-slate-700">{chunk.content}</p>
+                          </article>
+                        ))}
+                      </div>
+                    </section>
+                  </>
+                ) : null}
+              </CardContent>
+            </Card>
+          ) : null}
+
+          {results ? (
+            <Card>
+              <CardHeader>
+                <p className="text-sm font-semibold text-teal">Retrieval results</p>
+                <h2 className="text-lg font-bold">Ranked chunks {results.index_version ? `for index ${results.index_version}` : ""}</h2>
+              </CardHeader>
+              <CardContent className="space-y-3">
+                {results.items.length === 0 ? <p className="text-sm text-slate-600">No matching chunks were found.</p> : null}
+                {results.items.map((result) => (
+                  <article key={result.chunk_id} className="rounded-lg border border-slate-200 p-4 text-sm">
+                    <div className="flex flex-wrap items-center justify-between gap-3">
+                      <p className="font-semibold text-ink">#{result.rank} {result.document_title}</p>
+                      <p className="text-xs text-slate-500">
+                        Dense {result.dense_rank ?? "—"} · Lexical {result.lexical_rank ?? "—"} · Rerank {result.reranker_rank ?? "—"}
+                      </p>
+                    </div>
+                    <p className="mt-1 text-xs text-slate-500">
+                      Version {result.document_version}
+                      {result.page_number ? ` · page ${result.page_number}` : ""}
+                      {result.section_title ? ` · ${result.section_title}` : ""}
+                    </p>
+                    <p className="mt-2 leading-6 text-slate-700">{result.excerpt}</p>
+                  </article>
+                ))}
+              </CardContent>
+            </Card>
+          ) : null}
+        </div>
+      </div>
+    </div>
+  );
+}

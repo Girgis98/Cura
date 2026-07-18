@@ -1,0 +1,213 @@
+from __future__ import annotations
+
+from typing import Annotated
+
+from fastapi import APIRouter, Depends, File, Form, HTTPException, Query, UploadFile, status
+from sqlalchemy import select
+from sqlalchemy.orm import Session
+
+from app.api.dependencies import require_roles
+from app.core.config import get_settings
+from app.db.session import get_db
+from app.ingestion.service import (
+    DuplicateDocumentError,
+    create_queued_document,
+    delete_document,
+    disable_document,
+    queue_reindex,
+)
+from app.ingestion.storage import DocumentStorage, UploadValidationError, validate_upload
+from app.models.domain import Document, DocumentChunk
+from app.models.enums import DocumentStatus
+from app.models.user import User, UserRole
+from app.schemas.documents import (
+    DocumentChunkPreview,
+    DocumentListResponse,
+    DocumentPreviewResponse,
+    DocumentPublic,
+    DocumentResponse,
+)
+
+router = APIRouter(prefix="/documents", tags=["knowledge base"])
+_admin_only = require_roles(UserRole.ADMIN)
+AdminOnly = Annotated[User, Depends(_admin_only)]
+DbSession = Annotated[Session, Depends(get_db)]
+
+
+def _document_public(document: Document) -> DocumentPublic:
+    return DocumentPublic(
+        id=document.id,
+        title=document.title,
+        filename=document.filename,
+        version=document.version,
+        checksum=document.checksum,
+        status=document.status.value,
+        mime_type=document.mime_type,
+        page_count=document.page_count,
+        chunk_count=document.chunk_count,
+        parser_name=document.parser_name,
+        embedding_index_version=document.active_embedding_index_version,
+        indexed_at=document.indexed_at,
+        failure_reason=document.failure_detail,
+        created_at=document.created_at,
+    )
+
+
+def _document_or_404(session: Session, document_id: str) -> Document:
+    document = session.get(Document, document_id)
+    if document is None or document.status == DocumentStatus.DELETED:
+        raise HTTPException(status_code=404, detail="Document not found")
+    return document
+
+
+@router.post("", response_model=DocumentResponse, status_code=status.HTTP_202_ACCEPTED)
+async def upload_document(
+    current_user: AdminOnly,
+    session: DbSession,
+    file: Annotated[UploadFile, File(...)],
+    title: Annotated[str, Form(max_length=500)] = "",
+    collection: Annotated[str, Form(max_length=120)] = "default",
+    language: Annotated[str | None, Form(max_length=32)] = None,
+) -> DocumentResponse:
+    """Store an upload privately and enqueue it; the worker performs parsing."""
+
+    settings = get_settings()
+    content = await file.read(settings.max_upload_bytes + 1)
+    await file.close()
+    try:
+        upload = validate_upload(
+            filename=file.filename,
+            declared_media_type=file.content_type,
+            content=content,
+            maximum_bytes=settings.max_upload_bytes,
+        )
+        document = create_queued_document(
+            session,
+            upload=upload,
+            title=title,
+            created_by=current_user,
+            storage=DocumentStorage(settings.document_storage_path),
+            collection=collection,
+            language=language,
+        )
+        session.commit()
+        session.refresh(document)
+    except DuplicateDocumentError as error:
+        session.rollback()
+        raise HTTPException(
+            status_code=409, detail="An identical document already exists"
+        ) from error
+    except UploadValidationError as error:
+        session.rollback()
+        raise HTTPException(status_code=422, detail=str(error)) from error
+    except Exception:
+        session.rollback()
+        raise
+    return DocumentResponse(document=_document_public(document))
+
+
+@router.get("", response_model=DocumentListResponse)
+def list_documents(
+    current_user: AdminOnly,
+    session: DbSession,
+    limit: Annotated[int, Query(ge=1, le=100)] = 100,
+) -> DocumentListResponse:
+    del current_user
+    documents = list(
+        session.scalars(
+            select(Document)
+            .where(Document.status != DocumentStatus.DELETED)
+            .order_by(Document.updated_at.desc(), Document.id.desc())
+            .limit(limit)
+        )
+    )
+    return DocumentListResponse(items=[_document_public(document) for document in documents])
+
+
+@router.get("/{document_id}", response_model=DocumentResponse)
+def read_document(
+    document_id: str,
+    current_user: AdminOnly,
+    session: DbSession,
+) -> DocumentResponse:
+    del current_user
+    return DocumentResponse(document=_document_public(_document_or_404(session, document_id)))
+
+
+@router.get("/{document_id}/preview", response_model=DocumentPreviewResponse)
+def preview_document(
+    document_id: str,
+    current_user: AdminOnly,
+    session: DbSession,
+) -> DocumentPreviewResponse:
+    del current_user
+    document = _document_or_404(session, document_id)
+    chunks = list(
+        session.scalars(
+            select(DocumentChunk)
+            .where(DocumentChunk.document_id == document.id)
+            .order_by(DocumentChunk.chunk_index)
+            .limit(100)
+        )
+    )
+    preview_chunks = [
+        DocumentChunkPreview(
+            id=chunk.id,
+            page_number=chunk.page_number,
+            page_end=chunk.page_end,
+            section_title=chunk.section_title,
+            chunk_index=chunk.chunk_index,
+            content=chunk.content[:4_000],
+            token_count=chunk.token_count,
+        )
+        for chunk in chunks
+    ]
+    return DocumentPreviewResponse(
+        document=_document_public(document),
+        extracted_text="\n\n".join(chunk.content for chunk in chunks)[:20_000],
+        chunks=preview_chunks,
+    )
+
+
+@router.post(
+    "/{document_id}/reindex", response_model=DocumentResponse, status_code=status.HTTP_202_ACCEPTED
+)
+def reindex_document(
+    document_id: str,
+    current_user: AdminOnly,
+    session: DbSession,
+) -> DocumentResponse:
+    document = _document_or_404(session, document_id)
+    queue_reindex(session, document=document, actor=current_user)
+    session.commit()
+    session.refresh(document)
+    return DocumentResponse(document=_document_public(document))
+
+
+@router.post("/{document_id}/disable", response_model=DocumentResponse)
+def disable_document_route(
+    document_id: str,
+    current_user: AdminOnly,
+    session: DbSession,
+) -> DocumentResponse:
+    document = _document_or_404(session, document_id)
+    disable_document(session, document=document, actor=current_user)
+    session.commit()
+    session.refresh(document)
+    return DocumentResponse(document=_document_public(document))
+
+
+@router.delete("/{document_id}", status_code=status.HTTP_204_NO_CONTENT)
+def delete_document_route(
+    document_id: str,
+    current_user: AdminOnly,
+    session: DbSession,
+) -> None:
+    document = _document_or_404(session, document_id)
+    delete_document(
+        session,
+        document=document,
+        actor=current_user,
+        storage=DocumentStorage(get_settings().document_storage_path),
+    )
+    session.commit()

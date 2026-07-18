@@ -1,0 +1,713 @@
+"""Concrete, secret-safe adapters for the first-class provider families.
+
+HTTP adapters deliberately keep redirects disabled and accept only a URL that
+was validated immediately before construction. Provider-specific LangChain
+packages remain available to higher-level workflow adapters; this thin layer
+owns discovery, normalized failures, and streaming compatibility boundaries.
+"""
+
+from __future__ import annotations
+
+import json
+from collections.abc import AsyncIterator, Sequence
+from contextlib import asynccontextmanager
+from decimal import Decimal, InvalidOperation
+from typing import Any
+
+import httpx
+
+from app.providers.base import (
+    CapabilitySource,
+    ChatMessage,
+    EmbeddingSettings,
+    GenerationEvent,
+    GenerationEventType,
+    GenerationSettings,
+    ModelCapabilities,
+    ProviderError,
+    ProviderErrorCode,
+    ProviderModel,
+    RerankingResult,
+)
+from app.security.ssrf import EndpointPolicy, validate_endpoint_url
+
+
+def _normalize_error(response: httpx.Response) -> ProviderError:
+    status = response.status_code
+    if status in {401, 403}:
+        code = ProviderErrorCode.INVALID_CREDENTIALS
+    elif status == 404:
+        code = ProviderErrorCode.MODEL_NOT_FOUND
+    elif status == 429:
+        code = ProviderErrorCode.RATE_LIMITED
+    elif status >= 500:
+        code = ProviderErrorCode.PROVIDER_UNAVAILABLE
+    else:
+        code = ProviderErrorCode.INVALID_PROVIDER_RESPONSE
+    return ProviderError(
+        code,
+        "The configured provider could not complete the request",
+        retryable=status >= 500 or status == 429,
+    )
+
+
+def _network_error(error: httpx.HTTPError) -> ProviderError:
+    if isinstance(error, httpx.TimeoutException):
+        return ProviderError(
+            ProviderErrorCode.PROVIDER_TIMEOUT, "The provider timed out", retryable=True
+        )
+    return ProviderError(
+        ProviderErrorCode.PROVIDER_UNAVAILABLE, "The provider is unavailable", retryable=True
+    )
+
+
+def _content_from_delta(value: Any) -> str:
+    if isinstance(value, str):
+        return value
+    if isinstance(value, list):
+        return "".join(
+            item.get("text", "") if isinstance(item, dict) else str(item) for item in value
+        )
+    return ""
+
+
+def _decimal_pricing(value: Any) -> dict[str, Decimal] | None:
+    """Keep provider pricing metadata as exact decimals when it is supplied."""
+
+    if not isinstance(value, dict):
+        return None
+    parsed: dict[str, Decimal] = {}
+    for key, raw in value.items():
+        try:
+            parsed[str(key)] = Decimal(str(raw))
+        except (InvalidOperation, ValueError):
+            continue
+    return parsed or None
+
+
+class OpenAICompatibleAdapter:
+    """OpenAI-compatible adapter for OpenAI, OpenRouter, Groq, vLLM, and gateways."""
+
+    def __init__(
+        self,
+        *,
+        base_url: str,
+        api_key: str | None,
+        endpoint_policy: EndpointPolicy | None = None,
+        timeout_seconds: float = 30.0,
+        extra_headers: dict[str, str] | None = None,
+    ) -> None:
+        self.endpoint = validate_endpoint_url(base_url, policy=endpoint_policy)
+        self.api_key = api_key
+        self.timeout_seconds = timeout_seconds
+        self.extra_headers = extra_headers or {}
+
+    def _headers(self) -> dict[str, str]:
+        headers = {"Accept": "application/json"}
+        if self.api_key:
+            headers["Authorization"] = f"Bearer {self.api_key}"
+        headers.update(self.extra_headers)
+        return headers
+
+    def _url(self, suffix: str) -> str:
+        return f"{self.endpoint.url.rstrip('/')}/{suffix.lstrip('/')}"
+
+    @asynccontextmanager
+    async def _client(self) -> AsyncIterator[httpx.AsyncClient]:
+        async with httpx.AsyncClient(
+            timeout=self.timeout_seconds,
+            follow_redirects=False,
+            headers=self._headers(),
+        ) as client:
+            yield client
+
+    async def discover_models(self) -> list[ProviderModel]:
+        try:
+            async with self._client() as client:
+                response = await client.get(self._url("models"))
+                if response.is_error:
+                    raise _normalize_error(response)
+                payload = response.json()
+        except ProviderError:
+            raise
+        except (httpx.HTTPError, ValueError) as error:
+            if isinstance(error, httpx.HTTPError):
+                raise _network_error(error) from error
+            raise ProviderError(
+                ProviderErrorCode.INVALID_PROVIDER_RESPONSE,
+                "The provider returned invalid model metadata",
+            ) from error
+        raw_models = payload.get("data", []) if isinstance(payload, dict) else []
+        if not isinstance(raw_models, list):
+            raise ProviderError(
+                ProviderErrorCode.INVALID_PROVIDER_RESPONSE,
+                "The provider returned invalid model metadata",
+            )
+        models: list[ProviderModel] = []
+        for model in raw_models:
+            if not isinstance(model, dict) or not isinstance(model.get("id"), str):
+                continue
+            context_window = model.get("context_length")
+            models.append(
+                ProviderModel(
+                    model_id=str(model["id"]),
+                    display_name=str(model.get("name") or model["id"]),
+                    capabilities=ModelCapabilities(
+                        context_window=context_window
+                        if isinstance(context_window, int) and context_window > 0
+                        else None,
+                        capability_source=CapabilitySource.PROVIDER_METADATA,
+                    ),
+                    description=str(model.get("description"))
+                    if isinstance(model.get("description"), str)
+                    else None,
+                    pricing=_decimal_pricing(model.get("pricing")),
+                    metadata={
+                        key: str(value)
+                        for key, value in model.items()
+                        if key in {"canonical_slug", "architecture", "per_request_limits"}
+                        and isinstance(value, (str, int, float))
+                    },
+                )
+            )
+        return models
+
+    async def validate_model(self, model_id: str) -> ModelCapabilities:
+        payload = {
+            "model": model_id,
+            "messages": [{"role": "user", "content": "Reply with OK."}],
+            "max_tokens": 1,
+            "temperature": 0,
+            "stream": False,
+        }
+        try:
+            async with self._client() as client:
+                response = await client.post(self._url("chat/completions"), json=payload)
+                if response.is_error:
+                    raise _normalize_error(response)
+                if not isinstance(response.json(), dict):
+                    raise ProviderError(
+                        ProviderErrorCode.INVALID_PROVIDER_RESPONSE,
+                        "The provider returned an invalid validation response",
+                    )
+        except ProviderError:
+            raise
+        except (httpx.HTTPError, ValueError) as error:
+            if isinstance(error, httpx.HTTPError):
+                raise _network_error(error) from error
+            raise ProviderError(
+                ProviderErrorCode.INVALID_PROVIDER_RESPONSE,
+                "The provider returned an invalid validation response",
+            ) from error
+        return ModelCapabilities(
+            chat=True,
+            streaming=True,
+            capability_source=CapabilitySource.RUNTIME_PROBE,
+        )
+
+    async def stream_chat(
+        self,
+        *,
+        model_id: str,
+        messages: Sequence[ChatMessage],
+        settings: GenerationSettings,
+    ) -> AsyncIterator[GenerationEvent]:
+        payload: dict[str, object] = {
+            "model": model_id,
+            "messages": [
+                {"role": message.role.value, "content": message.content} for message in messages
+            ],
+            "temperature": settings.temperature,
+            "stream": True,
+        }
+        if settings.max_output_tokens is not None:
+            payload["max_tokens"] = settings.max_output_tokens
+        try:
+            async with (
+                self._client() as client,
+                client.stream("POST", self._url("chat/completions"), json=payload) as response,
+            ):
+                if response.is_error:
+                    await response.aread()
+                    raise _normalize_error(response)
+                async for line in response.aiter_lines():
+                    if not line.startswith("data:"):
+                        continue
+                    encoded = line.removeprefix("data:").strip()
+                    if encoded == "[DONE]":
+                        yield GenerationEvent(GenerationEventType.COMPLETED, actual_model=model_id)
+                        return
+                    try:
+                        event = json.loads(encoded)
+                        choices = event.get("choices", [])
+                        delta = choices[0].get("delta", {}) if choices else {}
+                        content = _content_from_delta(delta.get("content"))
+                    except (AttributeError, IndexError, TypeError, json.JSONDecodeError) as error:
+                        raise ProviderError(
+                            ProviderErrorCode.INVALID_PROVIDER_RESPONSE,
+                            "The provider returned an invalid stream",
+                        ) from error
+                    if content:
+                        yield GenerationEvent(GenerationEventType.TOKEN_DELTA, delta=content)
+        except ProviderError:
+            raise
+        except httpx.HTTPError as error:
+            raise _network_error(error) from error
+        yield GenerationEvent(GenerationEventType.COMPLETED, actual_model=model_id)
+
+    async def embed(
+        self,
+        *,
+        model_id: str,
+        texts: Sequence[str],
+        settings: EmbeddingSettings,
+    ) -> list[list[float]]:
+        payload = {"model": model_id, "input": list(texts)}
+        try:
+            async with self._client() as client:
+                response = await client.post(self._url("embeddings"), json=payload)
+                if response.is_error:
+                    raise _normalize_error(response)
+                body = response.json()
+        except ProviderError:
+            raise
+        except (httpx.HTTPError, ValueError) as error:
+            if isinstance(error, httpx.HTTPError):
+                raise _network_error(error) from error
+            raise ProviderError(
+                ProviderErrorCode.INVALID_PROVIDER_RESPONSE,
+                "The provider returned invalid embeddings",
+            ) from error
+        raw_vectors = body.get("data", []) if isinstance(body, dict) else []
+        try:
+            vectors = [list(map(float, item["embedding"])) for item in raw_vectors]
+        except (KeyError, TypeError, ValueError) as error:
+            raise ProviderError(
+                ProviderErrorCode.INVALID_PROVIDER_RESPONSE,
+                "The provider returned invalid embeddings",
+            ) from error
+        if len(vectors) != len(texts) or not vectors or any(not vector for vector in vectors):
+            raise ProviderError(
+                ProviderErrorCode.INVALID_PROVIDER_RESPONSE,
+                "The provider returned invalid embeddings",
+            )
+        dimensions = len(vectors[0])
+        if any(len(vector) != dimensions for vector in vectors):
+            raise ProviderError(
+                ProviderErrorCode.EMBEDDING_DIMENSION_MISMATCH,
+                "The provider returned inconsistent embedding dimensions",
+            )
+        return vectors
+
+    async def rerank(
+        self,
+        *,
+        model_id: str,
+        query: str,
+        documents: Sequence[str],
+        top_k: int,
+    ) -> list[RerankingResult]:
+        """Call the OpenAI-compatible vLLM/Cohere-style rerank endpoint.
+
+        This is intentionally optional: standard OpenAI-compatible chat
+        servers often do not implement ``/rerank``.  An absent endpoint is a
+        normalized unsupported-capability result so the RAG workflow can keep
+        its safe RRF order rather than changing providers or failing chat.
+        """
+
+        if not documents or top_k < 1:
+            return []
+        payload = {
+            "model": model_id,
+            "query": query,
+            "documents": list(documents),
+            "top_n": min(top_k, len(documents)),
+        }
+        try:
+            async with self._client() as client:
+                response = await client.post(self._url("rerank"), json=payload)
+                if response.status_code in {404, 405, 501}:
+                    raise ProviderError(
+                        ProviderErrorCode.UNSUPPORTED_CAPABILITY,
+                        "The configured provider does not support reranking",
+                    )
+                if response.is_error:
+                    raise _normalize_error(response)
+                body = response.json()
+        except ProviderError:
+            raise
+        except (httpx.HTTPError, ValueError) as error:
+            if isinstance(error, httpx.HTTPError):
+                raise _network_error(error) from error
+            raise ProviderError(
+                ProviderErrorCode.INVALID_PROVIDER_RESPONSE,
+                "The provider returned invalid reranking results",
+            ) from error
+        raw_results = body.get("results", body.get("data", [])) if isinstance(body, dict) else []
+        if not isinstance(raw_results, list):
+            raise ProviderError(
+                ProviderErrorCode.INVALID_PROVIDER_RESPONSE,
+                "The provider returned invalid reranking results",
+            )
+        results: list[RerankingResult] = []
+        for item in raw_results:
+            if not isinstance(item, dict):
+                continue
+            index = item.get("index")
+            score = item.get("relevance_score", item.get("score"))
+            if (
+                isinstance(index, bool)
+                or not isinstance(index, int)
+                or not isinstance(score, (int, float))
+            ):
+                continue
+            if 0 <= index < len(documents):
+                results.append(RerankingResult(index=index, score=float(score)))
+        if not results:
+            raise ProviderError(
+                ProviderErrorCode.INVALID_PROVIDER_RESPONSE,
+                "The provider returned no usable reranking results",
+            )
+        return results
+
+
+class OllamaAdapter:
+    """Ollama's local API adapter, intentionally not published outside Compose."""
+
+    def __init__(
+        self, *, base_url: str, api_key: str | None = None, timeout_seconds: float = 60.0
+    ) -> None:
+        policy = EndpointPolicy(
+            allowed_https_ports=frozenset({443}),
+            allowed_http_hosts=frozenset({"ollama"}),
+            allowed_http_ports=frozenset({11434}),
+            allowed_internal_hosts=frozenset({"ollama"}),
+        )
+        self.endpoint = validate_endpoint_url(base_url, policy=policy)
+        self.api_key = api_key
+        self.timeout_seconds = timeout_seconds
+
+    def _url(self, suffix: str) -> str:
+        return f"{self.endpoint.url.rstrip('/')}/{suffix.lstrip('/')}"
+
+    def _headers(self) -> dict[str, str]:
+        return {"Authorization": f"Bearer {self.api_key}"} if self.api_key else {}
+
+    async def discover_models(self) -> list[ProviderModel]:
+        try:
+            async with httpx.AsyncClient(
+                timeout=self.timeout_seconds, follow_redirects=False, headers=self._headers()
+            ) as client:
+                response = await client.get(self._url("api/tags"))
+                if response.is_error:
+                    raise _normalize_error(response)
+                payload = response.json()
+        except ProviderError:
+            raise
+        except (httpx.HTTPError, ValueError) as error:
+            if isinstance(error, httpx.HTTPError):
+                raise _network_error(error) from error
+            raise ProviderError(
+                ProviderErrorCode.INVALID_PROVIDER_RESPONSE, "Ollama returned invalid metadata"
+            ) from error
+        models = payload.get("models", []) if isinstance(payload, dict) else []
+        return [
+            ProviderModel(
+                model_id=str(item["name"]),
+                display_name=str(item["name"]),
+                capabilities=ModelCapabilities(
+                    capability_source=CapabilitySource.PROVIDER_METADATA
+                ),
+            )
+            for item in models
+            if isinstance(item, dict) and isinstance(item.get("name"), str)
+        ]
+
+    async def validate_model(self, model_id: str) -> ModelCapabilities:
+        # Ollama does not expose a portable capability probe; installed-model
+        # discovery is evidence only for availability, not unsupported features.
+        models = await self.discover_models()
+        if model_id not in {model.model_id for model in models}:
+            raise ProviderError(
+                ProviderErrorCode.MODEL_NOT_FOUND, "The selected model is not installed"
+            )
+        return ModelCapabilities(
+            chat=None, streaming=None, capability_source=CapabilitySource.RUNTIME_PROBE
+        )
+
+    async def stream_chat(
+        self,
+        *,
+        model_id: str,
+        messages: Sequence[ChatMessage],
+        settings: GenerationSettings,
+    ) -> AsyncIterator[GenerationEvent]:
+        payload = {
+            "model": model_id,
+            "messages": [
+                {"role": message.role.value, "content": message.content} for message in messages
+            ],
+            "stream": True,
+            "options": {"temperature": settings.temperature},
+        }
+        try:
+            async with (
+                httpx.AsyncClient(
+                    timeout=self.timeout_seconds, follow_redirects=False, headers=self._headers()
+                ) as client,
+                client.stream("POST", self._url("api/chat"), json=payload) as response,
+            ):
+                if response.is_error:
+                    await response.aread()
+                    raise _normalize_error(response)
+                async for line in response.aiter_lines():
+                    if not line:
+                        continue
+                    try:
+                        event = json.loads(line)
+                        content = _content_from_delta(event.get("message", {}).get("content"))
+                    except (AttributeError, TypeError, json.JSONDecodeError) as error:
+                        raise ProviderError(
+                            ProviderErrorCode.INVALID_PROVIDER_RESPONSE,
+                            "Ollama returned an invalid stream",
+                        ) from error
+                    if content:
+                        yield GenerationEvent(GenerationEventType.TOKEN_DELTA, delta=content)
+                    if event.get("done") is True:
+                        yield GenerationEvent(GenerationEventType.COMPLETED, actual_model=model_id)
+                        return
+        except ProviderError:
+            raise
+        except httpx.HTTPError as error:
+            raise _network_error(error) from error
+
+    async def embed(
+        self,
+        *,
+        model_id: str,
+        texts: Sequence[str],
+        settings: EmbeddingSettings,
+    ) -> list[list[float]]:
+        payload = {"model": model_id, "input": list(texts)}
+        try:
+            async with httpx.AsyncClient(
+                timeout=self.timeout_seconds, follow_redirects=False, headers=self._headers()
+            ) as client:
+                response = await client.post(self._url("api/embed"), json=payload)
+                if response.is_error:
+                    raise _normalize_error(response)
+                body = response.json()
+        except ProviderError:
+            raise
+        except (httpx.HTTPError, ValueError) as error:
+            if isinstance(error, httpx.HTTPError):
+                raise _network_error(error) from error
+            raise ProviderError(
+                ProviderErrorCode.INVALID_PROVIDER_RESPONSE, "Ollama returned invalid embeddings"
+            ) from error
+        raw = body.get("embeddings", []) if isinstance(body, dict) else []
+        try:
+            vectors = [list(map(float, vector)) for vector in raw]
+        except (TypeError, ValueError) as error:
+            raise ProviderError(
+                ProviderErrorCode.INVALID_PROVIDER_RESPONSE, "Ollama returned invalid embeddings"
+            ) from error
+        if len(vectors) != len(texts) or not vectors:
+            raise ProviderError(
+                ProviderErrorCode.INVALID_PROVIDER_RESPONSE, "Ollama returned invalid embeddings"
+            )
+        return vectors
+
+
+class GeminiAdapter:
+    """Gemini native REST adapter for chat, streaming, and embeddings."""
+
+    def __init__(self, *, base_url: str, api_key: str, timeout_seconds: float = 30.0) -> None:
+        if not api_key:
+            raise ProviderError(
+                ProviderErrorCode.INVALID_CREDENTIALS,
+                "A Gemini API key is required",
+            )
+        self.endpoint = validate_endpoint_url(base_url)
+        self.api_key = api_key
+        self.timeout_seconds = timeout_seconds
+
+    def _url(self, suffix: str) -> str:
+        return f"{self.endpoint.url.rstrip('/')}/{suffix.lstrip('/')}"
+
+    def _headers(self) -> dict[str, str]:
+        return {"x-goog-api-key": self.api_key, "Accept": "application/json"}
+
+    async def discover_models(self) -> list[ProviderModel]:
+        try:
+            async with httpx.AsyncClient(
+                timeout=self.timeout_seconds, follow_redirects=False, headers=self._headers()
+            ) as client:
+                response = await client.get(self._url("models"))
+                if response.is_error:
+                    raise _normalize_error(response)
+                payload = response.json()
+        except ProviderError:
+            raise
+        except (httpx.HTTPError, ValueError) as error:
+            if isinstance(error, httpx.HTTPError):
+                raise _network_error(error) from error
+            raise ProviderError(
+                ProviderErrorCode.INVALID_PROVIDER_RESPONSE,
+                "Gemini returned invalid model metadata",
+            ) from error
+        models = payload.get("models", []) if isinstance(payload, dict) else []
+        result: list[ProviderModel] = []
+        for model in models:
+            if not isinstance(model, dict) or not isinstance(model.get("name"), str):
+                continue
+            model_id = model["name"].removeprefix("models/")
+            result.append(
+                ProviderModel(
+                    model_id=model_id,
+                    display_name=str(model.get("displayName") or model_id),
+                    capabilities=ModelCapabilities(
+                        capability_source=CapabilitySource.PROVIDER_METADATA
+                    ),
+                    description=str(model.get("description")) if model.get("description") else None,
+                )
+            )
+        return result
+
+    async def validate_model(self, model_id: str) -> ModelCapabilities:
+        payload = {"contents": [{"role": "user", "parts": [{"text": "Reply with OK."}]}]}
+        try:
+            async with httpx.AsyncClient(
+                timeout=self.timeout_seconds, follow_redirects=False, headers=self._headers()
+            ) as client:
+                response = await client.post(
+                    self._url(f"models/{model_id}:generateContent"), json=payload
+                )
+                if response.is_error:
+                    raise _normalize_error(response)
+                if not isinstance(response.json(), dict):
+                    raise ProviderError(
+                        ProviderErrorCode.INVALID_PROVIDER_RESPONSE,
+                        "Gemini returned an invalid validation response",
+                    )
+        except ProviderError:
+            raise
+        except (httpx.HTTPError, ValueError) as error:
+            if isinstance(error, httpx.HTTPError):
+                raise _network_error(error) from error
+            raise ProviderError(
+                ProviderErrorCode.INVALID_PROVIDER_RESPONSE,
+                "Gemini returned an invalid validation response",
+            ) from error
+        return ModelCapabilities(
+            chat=True,
+            streaming=True,
+            capability_source=CapabilitySource.RUNTIME_PROBE,
+        )
+
+    async def stream_chat(
+        self,
+        *,
+        model_id: str,
+        messages: Sequence[ChatMessage],
+        settings: GenerationSettings,
+    ) -> AsyncIterator[GenerationEvent]:
+        system_parts = [message.content for message in messages if message.role.value == "system"]
+        contents = [
+            {
+                "role": "model" if message.role.value == "assistant" else "user",
+                "parts": [{"text": message.content}],
+            }
+            for message in messages
+            if message.role.value != "system"
+        ]
+        payload: dict[str, object] = {
+            "contents": contents,
+            "generationConfig": {"temperature": settings.temperature},
+        }
+        if system_parts:
+            payload["systemInstruction"] = {"parts": [{"text": "\n".join(system_parts)}]}
+        if settings.max_output_tokens is not None:
+            payload["generationConfig"] = {
+                "temperature": settings.temperature,
+                "maxOutputTokens": settings.max_output_tokens,
+            }
+        try:
+            async with (
+                httpx.AsyncClient(
+                    timeout=self.timeout_seconds, follow_redirects=False, headers=self._headers()
+                ) as client,
+                client.stream(
+                    "POST",
+                    self._url(f"models/{model_id}:streamGenerateContent?alt=sse"),
+                    json=payload,
+                ) as response,
+            ):
+                if response.is_error:
+                    await response.aread()
+                    raise _normalize_error(response)
+                async for line in response.aiter_lines():
+                    if not line.startswith("data:"):
+                        continue
+                    try:
+                        event = json.loads(line.removeprefix("data:").strip())
+                        candidates = event.get("candidates", [])
+                        parts = (
+                            candidates[0].get("content", {}).get("parts", []) if candidates else []
+                        )
+                        content = "".join(
+                            str(part.get("text", "")) for part in parts if isinstance(part, dict)
+                        )
+                    except (AttributeError, IndexError, TypeError, json.JSONDecodeError) as error:
+                        raise ProviderError(
+                            ProviderErrorCode.INVALID_PROVIDER_RESPONSE,
+                            "Gemini returned an invalid stream",
+                        ) from error
+                    if content:
+                        yield GenerationEvent(GenerationEventType.TOKEN_DELTA, delta=content)
+        except ProviderError:
+            raise
+        except httpx.HTTPError as error:
+            raise _network_error(error) from error
+        yield GenerationEvent(GenerationEventType.COMPLETED, actual_model=model_id)
+
+    async def embed(
+        self,
+        *,
+        model_id: str,
+        texts: Sequence[str],
+        settings: EmbeddingSettings,
+    ) -> list[list[float]]:
+        vectors: list[list[float]] = []
+        try:
+            async with httpx.AsyncClient(
+                timeout=self.timeout_seconds, follow_redirects=False, headers=self._headers()
+            ) as client:
+                for value in texts:
+                    response = await client.post(
+                        self._url(f"models/{model_id}:embedContent"),
+                        json={
+                            "content": {"parts": [{"text": f"{settings.document_prefix}{value}"}]},
+                            "taskType": "RETRIEVAL_DOCUMENT",
+                        },
+                    )
+                    if response.is_error:
+                        raise _normalize_error(response)
+                    payload = response.json()
+                    vector_values = payload.get("embedding", {}).get("values", [])
+                    vectors.append([float(item) for item in vector_values])
+        except ProviderError:
+            raise
+        except (httpx.HTTPError, TypeError, ValueError) as error:
+            if isinstance(error, httpx.HTTPError):
+                raise _network_error(error) from error
+            raise ProviderError(
+                ProviderErrorCode.INVALID_PROVIDER_RESPONSE,
+                "Gemini returned invalid embeddings",
+            ) from error
+        if len(vectors) != len(texts) or not vectors:
+            raise ProviderError(
+                ProviderErrorCode.INVALID_PROVIDER_RESPONSE,
+                "Gemini returned invalid embeddings",
+            )
+        return vectors
