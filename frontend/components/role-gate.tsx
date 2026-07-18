@@ -4,7 +4,7 @@ import Link from "next/link";
 
 import { useAuth } from "@/components/auth-provider";
 import { Button } from "@/components/ui/button";
-import type { UserRole } from "@/lib/types";
+import type { UserRole } from "@/lib/contracts/auth";
 
 export function RoleGate({
   allowedRoles,

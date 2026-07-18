@@ -9,7 +9,7 @@ import { Card, CardContent, CardHeader } from "@/components/ui/card";
 import { StatusBadge } from "@/components/ui/status-badge";
 import { apiRequest, isApiError } from "@/lib/api";
 import { formatDateTime } from "@/lib/presentation";
-import type { PublicUser, UserListResponse, UserResponse, UserRole, UserStatus } from "@/lib/types";
+import type { PublicUser, UserListResponse, UserResponse, UserRole, UserStatus } from "@/lib/contracts/auth";
 
 const roleOptions: Array<{ value: UserRole; label: string }> = [
   { value: "patient", label: "Patient" },

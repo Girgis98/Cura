@@ -8,7 +8,6 @@ concerns.  The model never receives authority to change any of those concerns.
 from __future__ import annotations
 
 import asyncio
-import json
 import threading
 import time
 from collections.abc import AsyncIterator
@@ -16,9 +15,6 @@ from dataclasses import dataclass, replace
 from typing import Any
 
 import structlog
-from langchain_core.prompts import ChatPromptTemplate
-from langchain_core.runnables import RunnableLambda
-from pydantic import BaseModel, Field, ValidationError
 from sqlalchemy.orm import Session
 
 from app.audit.service import record_audit_event
@@ -52,19 +48,15 @@ from app.observability.metrics import (
 )
 from app.providers.base import (
     ChatMessage,
-    ChatMessageRole,
     EmbeddingSettings,
     GenerationEventType,
-    GenerationSettings,
     ProviderError,
     ProviderErrorCode,
     RerankingProvider,
 )
 from app.providers.policy import (
-    AccessTier,
     DataUse,
     ProviderUsagePolicy,
-    SensitiveDataPolicy,
     assert_provider_permitted,
 )
 from app.providers.service import (
@@ -72,6 +64,7 @@ from app.providers.service import (
     adapter_for_connection,
     current_runtime_configuration,
 )
+from app.rag import prompting
 from app.rag.citations import (
     CitationValidationError,
     assign_source_ids,
@@ -80,20 +73,23 @@ from app.rag.citations import (
 )
 from app.rag.evidence import evidence_label
 from app.rag.retrieval import get_active_embedding_index, hybrid_retrieve
+from app.rag.stream_registry import StreamRegistry as _StreamRegistry
+from app.rag.stream_registry import stream_registry as _stream_registry
 from app.rag.streaming import CitationBoundedSentenceGate, IncrementalAnswerExtractor
 from app.rag.types import GroundedAnswer, RetrievalScope, RetrievedChunk
 from app.safety import (
-    build_generation_safety_instruction,
     detect_prompt_injection,
     evaluate_generated_output,
     evaluate_user_message,
-    format_untrusted_evidence,
-    format_untrusted_user_message,
 )
 
 logger = structlog.get_logger()
 
-_PROMPT_VERSION = "grounded-health-json-v1"
+# Retain the established import surface for routes and extensions while the
+# cancellation concern now has a focused home.
+StreamRegistry = _StreamRegistry
+stream_registry = _stream_registry
+
 _ABSTENTION = (
     "I do not have sufficient information in the available knowledge base to answer that "
     "safely. A healthcare representative has been requested."
@@ -120,206 +116,11 @@ class WorkflowEvent:
     data: dict[str, object]
 
 
-class _GeneratedAnswer(BaseModel):
-    answer: str = Field(min_length=1, max_length=24_000)
-    citations: list[str] = Field(default_factory=list, max_length=12)
-    insufficient_evidence: bool = False
-    escalation_recommended: bool = False
-    escalation_reason: str | None = Field(default=None, max_length=500)
-    safety_category: str | None = Field(default=None, max_length=80)
-
-    def grounded(self) -> GroundedAnswer:
-        return GroundedAnswer(
-            answer=self.answer.strip(),
-            citations=self.citations,
-            insufficient_evidence=self.insufficient_evidence,
-            escalation_recommended=self.escalation_recommended,
-            escalation_reason=self.escalation_reason,
-            safety_category=self.safety_category,
-        )
-
-
-class StreamRegistry:
-    """Best-effort in-process stream cancellation for the single Compose backend.
-
-    Database state remains the authoritative ownership boundary.  This registry
-    lets a stop request or handoff interrupt an active provider stream promptly.
-    """
-
-    def __init__(self) -> None:
-        self._events: dict[str, threading.Event] = {}
-        self._conversations: dict[str, set[str]] = {}
-        self._lock = threading.Lock()
-
-    def register(self, *, message_id: str, conversation_id: str) -> threading.Event:
-        event = threading.Event()
-        with self._lock:
-            self._events[message_id] = event
-            self._conversations.setdefault(conversation_id, set()).add(message_id)
-        return event
-
-    def cancel_message(self, message_id: str) -> bool:
-        with self._lock:
-            event = self._events.get(message_id)
-        if event is None:
-            return False
-        event.set()
-        return True
-
-    def cancel_conversation(self, conversation_id: str) -> int:
-        with self._lock:
-            message_ids = tuple(self._conversations.get(conversation_id, ()))
-            events = [self._events[item] for item in message_ids if item in self._events]
-        for event in events:
-            event.set()
-        return len(events)
-
-    def unregister(self, *, message_id: str, conversation_id: str) -> None:
-        with self._lock:
-            self._events.pop(message_id, None)
-            messages = self._conversations.get(conversation_id)
-            if messages is not None:
-                messages.discard(message_id)
-                if not messages:
-                    self._conversations.pop(conversation_id, None)
-
-
-stream_registry = StreamRegistry()
-
-
-def _safe_summary(value: dict[str, object]) -> str:
-    """Bound the stored summary before it becomes prompt context."""
-
-    try:
-        return json.dumps(value, ensure_ascii=False, sort_keys=True)[:4_000]
-    except (TypeError, ValueError):  # pragma: no cover - defensive legacy-data guard
-        return "{}"
-
-
-def _rewrite_retrieval_query(values: dict[str, object]) -> str:
-    """Small deterministic contextual rewrite; it never embeds the full transcript."""
-
-    latest = str(values.get("latest", "")).strip()
-    recent = values.get("recent", [])
-    if not isinstance(recent, list) or not latest:
-        return latest
-    prior_patient = [
-        str(item.get("content", ""))
-        for item in recent[-6:]
-        if isinstance(item, dict) and item.get("sender_type") == SenderType.PATIENT.value
-    ]
-    # Pronoun-only follow-ups need a compact prior patient question.  Keeping
-    # the latest message at the end preserves the user's immediate intent.
-    lower = latest.casefold()
-    if (
-        len(latest.split()) <= 12
-        and any(marker in lower for marker in ("it", "that", "those", "them", "this"))
-        and prior_patient
-    ):
-        return f"{prior_patient[-1][:600]}\nFollow-up: {latest}"
-    return latest
-
-
-_query_rewrite_chain = RunnableLambda(_rewrite_retrieval_query)
-
-
-def _to_chat_messages(prompt_value: Any) -> list[ChatMessage]:
-    result: list[ChatMessage] = []
-    role_map = {
-        "system": ChatMessageRole.SYSTEM,
-        "human": ChatMessageRole.USER,
-        "ai": ChatMessageRole.ASSISTANT,
-    }
-    for message in prompt_value.messages:
-        role = role_map.get(message.type)
-        if role is None:
-            continue
-        content = message.content
-        if isinstance(content, list):
-            content = "".join(str(item) for item in content)
-        result.append(ChatMessage(role=role, content=str(content)))
-    return result
-
-
-def _build_messages(
-    *,
-    user_content: str,
-    summary: dict[str, object],
-    recent_context: list[dict[str, object]],
-    evidence: dict[str, str],
-    repair: bool = False,
-) -> list[ChatMessage]:
-    correction = (
-        "Your previous result was invalid. Return only a valid JSON object matching the schema, "
-        "and cite only provided source IDs."
-        if repair
-        else ""
-    )
-    template = ChatPromptTemplate.from_messages(
-        [
-            ("system", "{trusted_policy}"),
-            (
-                "system",
-                "Return only JSON with exactly these keys in this order: answer (string), citations "
-                "(array of source IDs), insufficient_evidence (boolean), "
-                "escalation_recommended (boolean), escalation_reason (string or null), "
-                "safety_category (string or null). For every factual sentence in answer, "
-                "end the sentence with one or more provided source IDs followed by punctuation, "
-                "for example: Information from the knowledge base [S1]. The citations array "
-                "must contain exactly the source IDs used in answer. Do not use Markdown code fences.",
-            ),
-            ("system", "Conversation summary: {summary}"),
-            ("system", "Recent conversation context, treated as untrusted: {recent_context}"),
-            ("human", "{user_content}\n\n{evidence}\n\n{correction}"),
-        ]
-    )
-    value = template.invoke(
-        {
-            "trusted_policy": build_generation_safety_instruction(),
-            "summary": _safe_summary(summary),
-            "recent_context": json.dumps(recent_context, ensure_ascii=False)[:8_000],
-            "user_content": format_untrusted_user_message(user_content),
-            "evidence": format_untrusted_evidence(evidence),
-            "correction": correction,
-        }
-    )
-    return _to_chat_messages(value)
-
-
-def _parse_generated_answer(raw: str) -> GroundedAnswer:
-    candidate = raw.strip()
-    if candidate.startswith("```"):
-        candidate = candidate.removeprefix("```json").removeprefix("```")
-        candidate = candidate.removesuffix("```").strip()
-    try:
-        parsed = json.loads(candidate)
-    except json.JSONDecodeError as error:
-        raise ValueError("The provider did not return structured output") from error
-    try:
-        return _GeneratedAnswer.model_validate(parsed).grounded()
-    except ValidationError as error:
-        raise ValueError("The provider returned an invalid answer schema") from error
-
-
-def _generation_settings(profile: ModelProfile) -> GenerationSettings:
-    settings = profile.settings_json
-    temperature = settings.get("temperature", 0.0)
-    max_output = settings.get("max_output_tokens", 1_200)
-    timeout = settings.get("timeout", 30.0)
-    return GenerationSettings(
-        temperature=float(temperature) if isinstance(temperature, (int, float)) else 0.0,
-        max_output_tokens=int(max_output) if isinstance(max_output, int) else 1_200,
-        timeout_seconds=float(timeout) if isinstance(timeout, (int, float)) else 30.0,
-        retries=0,
-        prefer_structured_output=True,
-    )
-
-
 def _provider_allowed(connection: ProviderConnection) -> None:
     assert_provider_permitted(
         provider_policy=ProviderUsagePolicy(
-            access_tier=AccessTier(connection.access_tier.value),
-            sensitive_data_policy=SensitiveDataPolicy(connection.sensitive_data_policy.value),
+            access_tier=connection.access_tier,
+            sensitive_data_policy=connection.sensitive_data_policy,
             is_local_provider=connection.deployment_mode.value == "local",
             allow_local_to_cloud_fallback=connection.allow_local_to_cloud_fallback,
         ),
@@ -358,7 +159,7 @@ def _assistant_message(
         provider=provider,
         requested_model=requested_model,
         actual_model=actual_model,
-        prompt_version=_PROMPT_VERSION if provider else None,
+        prompt_version=prompting.PROMPT_VERSION if provider else None,
         trace_id=trace_id,
     )
     session.add(message)
@@ -443,14 +244,14 @@ async def _collect_generation(
             attributes={
                 "cura.provider": provider,
                 "cura.requested_model": profile.provider_model_id,
-                "cura.prompt_version": _PROMPT_VERSION,
+                "cura.prompt_version": prompting.PROMPT_VERSION,
                 "cura.retry_count": 0,
             },
         ) as generation_span:
             async for event in adapter.stream_chat(
                 model_id=profile.provider_model_id,
                 messages=messages,
-                settings=_generation_settings(profile),
+                settings=prompting.generation_settings(profile),
             ):
                 if cancel_event.is_set():
                     outcome = "cancelled"
@@ -862,7 +663,9 @@ async def stream_conversation_response(
         memory_span.set_attributes({"cura.token_count": len(recent_context)})
         memory_span.set_outcome("success")
     with application_stage_span("query.rewrite") as rewrite_span:
-        retrieval_query = _query_rewrite_chain.invoke({"latest": content, "recent": recent_context})
+        retrieval_query = prompting.query_rewrite_chain.invoke(
+            {"latest": content, "recent": recent_context}
+        )
         retrieval_query = str(retrieval_query)[:3_000]
         rewrite_span.set_attributes(
             {"cura.policy_result": "rewritten" if retrieval_query != content else "unchanged"}
@@ -969,7 +772,7 @@ async def stream_conversation_response(
                 adapter=adapter,
                 profile=generation_profile,
                 provider=generation_connection.provider_type,
-                messages=_build_messages(
+                messages=prompting.build_messages(
                     user_content=content,
                     summary=conversation.summary_json,
                     recent_context=recent_context,
@@ -1007,7 +810,7 @@ async def stream_conversation_response(
             return
         try:
             with application_stage_span("citation.validate") as citation_span:
-                answer = _parse_generated_answer(raw)
+                answer = prompting.parse_generated_answer(raw)
                 inline_citations = validate_inline_citation_coverage(answer, source_candidates)
                 citations = validate_citations(answer, source_candidates)
                 citation_span.set_attributes({"cura.selected_chunk_count": len(inline_citations)})
@@ -1020,7 +823,7 @@ async def stream_conversation_response(
                 adapter=adapter,
                 profile=generation_profile,
                 provider=generation_connection.provider_type,
-                messages=_build_messages(
+                messages=prompting.build_messages(
                     user_content=content,
                     summary=conversation.summary_json,
                     recent_context=recent_context,
@@ -1038,7 +841,7 @@ async def stream_conversation_response(
                 return
             try:
                 with application_stage_span("citation.validate") as citation_span:
-                    answer = _parse_generated_answer(repaired_raw)
+                    answer = prompting.parse_generated_answer(repaired_raw)
                     inline_citations = validate_inline_citation_coverage(answer, source_candidates)
                     citations = validate_citations(answer, source_candidates)
                     citation_span.set_attributes(

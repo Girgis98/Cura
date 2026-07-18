@@ -24,7 +24,7 @@ import type {
   RetrievalTestResponse,
   SpaceIngestionSettings,
   KnowledgeBaseVisibility
-} from "@/lib/types";
+} from "@/lib/contracts/knowledge-bases";
 import { cn } from "@/lib/utils";
 
 function statusTone(status: KnowledgeDocument["status"]): "positive" | "warning" | "danger" | "neutral" {

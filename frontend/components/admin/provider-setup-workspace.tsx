@@ -39,7 +39,7 @@ import type {
   RuntimeConfigurationResponse,
   RuntimeConfigurationValidation,
   SensitiveDataPolicy
-} from "@/lib/types";
+} from "@/lib/contracts/providers";
 import { cn } from "@/lib/utils";
 
 interface ProviderCatalogResponse {

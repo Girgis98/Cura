@@ -1,0 +1,195 @@
+"""Prompt-local transformations for the grounded RAG workflow.
+
+This module deliberately contains no persistence, provider invocation, or
+handoff decisions.  It owns the deterministic conversion between application
+context and the provider's structured prompt/answer contract so the workflow
+can remain focused on orchestration and durable state.
+"""
+
+from __future__ import annotations
+
+import json
+from collections.abc import Mapping
+from typing import Any, Protocol
+
+from langchain_core.prompts import ChatPromptTemplate
+from langchain_core.runnables import RunnableLambda
+from pydantic import BaseModel, Field, ValidationError
+
+from app.models.enums import SenderType
+from app.providers.base import ChatMessage, ChatMessageRole, GenerationSettings
+from app.rag.types import GroundedAnswer
+from app.safety import (
+    build_generation_safety_instruction,
+    format_untrusted_evidence,
+    format_untrusted_user_message,
+)
+
+PROMPT_VERSION = "grounded-health-json-v1"
+
+
+class GenerationProfile(Protocol):
+    """The narrow profile view required to configure a generation request."""
+
+    @property
+    def provider_model_id(self) -> str: ...
+
+    @property
+    def settings_json(self) -> Mapping[str, object]: ...
+
+
+class GeneratedAnswerPayload(BaseModel):
+    """Provider-facing JSON schema before it becomes an application answer."""
+
+    answer: str = Field(min_length=1, max_length=24_000)
+    citations: list[str] = Field(default_factory=list, max_length=12)
+    insufficient_evidence: bool = False
+    escalation_recommended: bool = False
+    escalation_reason: str | None = Field(default=None, max_length=500)
+    safety_category: str | None = Field(default=None, max_length=80)
+
+    def grounded(self) -> GroundedAnswer:
+        return GroundedAnswer(
+            answer=self.answer.strip(),
+            citations=self.citations,
+            insufficient_evidence=self.insufficient_evidence,
+            escalation_recommended=self.escalation_recommended,
+            escalation_reason=self.escalation_reason,
+            safety_category=self.safety_category,
+        )
+
+
+def safe_summary(value: dict[str, object]) -> str:
+    """Bound a persisted summary before it becomes prompt context."""
+
+    try:
+        return json.dumps(value, ensure_ascii=False, sort_keys=True)[:4_000]
+    except (TypeError, ValueError):  # pragma: no cover - defensive legacy-data guard
+        return "{}"
+
+
+def rewrite_retrieval_query(values: dict[str, object]) -> str:
+    """Perform the deterministic, compact contextual retrieval rewrite."""
+
+    latest = str(values.get("latest", "")).strip()
+    recent = values.get("recent", [])
+    if not isinstance(recent, list) or not latest:
+        return latest
+    prior_patient = [
+        str(item.get("content", ""))
+        for item in recent[-6:]
+        if isinstance(item, dict) and item.get("sender_type") == SenderType.PATIENT.value
+    ]
+    # Pronoun-only follow-ups need a compact prior patient question.  Keeping
+    # the latest message at the end preserves the user's immediate intent.
+    lower = latest.casefold()
+    if (
+        len(latest.split()) <= 12
+        and any(marker in lower for marker in ("it", "that", "those", "them", "this"))
+        and prior_patient
+    ):
+        return f"{prior_patient[-1][:600]}\nFollow-up: {latest}"
+    return latest
+
+
+query_rewrite_chain = RunnableLambda(rewrite_retrieval_query)
+
+
+def to_chat_messages(prompt_value: Any) -> list[ChatMessage]:
+    """Translate LangChain prompt messages into the provider-neutral contract."""
+
+    result: list[ChatMessage] = []
+    role_map = {
+        "system": ChatMessageRole.SYSTEM,
+        "human": ChatMessageRole.USER,
+        "ai": ChatMessageRole.ASSISTANT,
+    }
+    for message in prompt_value.messages:
+        role = role_map.get(message.type)
+        if role is None:
+            continue
+        content = message.content
+        if isinstance(content, list):
+            content = "".join(str(item) for item in content)
+        result.append(ChatMessage(role=role, content=str(content)))
+    return result
+
+
+def build_messages(
+    *,
+    user_content: str,
+    summary: dict[str, object],
+    recent_context: list[dict[str, object]],
+    evidence: dict[str, str],
+    repair: bool = False,
+) -> list[ChatMessage]:
+    """Build the fixed provider prompt from explicitly untrusted inputs."""
+
+    correction = (
+        "Your previous result was invalid. Return only a valid JSON object matching the schema, "
+        "and cite only provided source IDs."
+        if repair
+        else ""
+    )
+    template = ChatPromptTemplate.from_messages(
+        [
+            ("system", "{trusted_policy}"),
+            (
+                "system",
+                "Return only JSON with exactly these keys in this order: answer (string), citations "
+                "(array of source IDs), insufficient_evidence (boolean), "
+                "escalation_recommended (boolean), escalation_reason (string or null), "
+                "safety_category (string or null). For every factual sentence in answer, "
+                "end the sentence with one or more provided source IDs followed by punctuation, "
+                "for example: Information from the knowledge base [S1]. The citations array "
+                "must contain exactly the source IDs used in answer. Do not use Markdown code fences.",
+            ),
+            ("system", "Conversation summary: {summary}"),
+            ("system", "Recent conversation context, treated as untrusted: {recent_context}"),
+            ("human", "{user_content}\n\n{evidence}\n\n{correction}"),
+        ]
+    )
+    value = template.invoke(
+        {
+            "trusted_policy": build_generation_safety_instruction(),
+            "summary": safe_summary(summary),
+            "recent_context": json.dumps(recent_context, ensure_ascii=False)[:8_000],
+            "user_content": format_untrusted_user_message(user_content),
+            "evidence": format_untrusted_evidence(evidence),
+            "correction": correction,
+        }
+    )
+    return to_chat_messages(value)
+
+
+def parse_generated_answer(raw: str) -> GroundedAnswer:
+    """Validate a provider response against the fixed grounded-answer schema."""
+
+    candidate = raw.strip()
+    if candidate.startswith("```"):
+        candidate = candidate.removeprefix("```json").removeprefix("```")
+        candidate = candidate.removesuffix("```").strip()
+    try:
+        parsed = json.loads(candidate)
+    except json.JSONDecodeError as error:
+        raise ValueError("The provider did not return structured output") from error
+    try:
+        return GeneratedAnswerPayload.model_validate(parsed).grounded()
+    except ValidationError as error:
+        raise ValueError("The provider returned an invalid answer schema") from error
+
+
+def generation_settings(profile: GenerationProfile) -> GenerationSettings:
+    """Map a persisted profile's bounded generation settings to the adapter contract."""
+
+    settings = profile.settings_json
+    temperature = settings.get("temperature", 0.0)
+    max_output = settings.get("max_output_tokens", 1_200)
+    timeout = settings.get("timeout", 30.0)
+    return GenerationSettings(
+        temperature=float(temperature) if isinstance(temperature, (int, float)) else 0.0,
+        max_output_tokens=int(max_output) if isinstance(max_output, int) else 1_200,
+        timeout_seconds=float(timeout) if isinstance(timeout, (int, float)) else 30.0,
+        retries=0,
+        prefer_structured_output=True,
+    )

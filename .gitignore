@@ -13,7 +13,9 @@
 **/*.py[cod]
 frontend/node_modules/
 frontend/.next/
-frontend/.next-e2e*/
+# Next.js uses several generated build-directory names in local and E2E
+# workflows. Keep every `.next-*` variant out of source analysis and Git.
+frontend/.next-*/
 frontend/coverage/
 frontend/output/
 frontend/playwright-report/

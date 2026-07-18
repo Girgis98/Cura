@@ -20,7 +20,7 @@ import {
 import { useAuth } from "@/components/auth-provider";
 import { ThemeToggle } from "@/components/theme-toggle";
 import { Button } from "@/components/ui/button";
-import type { UserRole } from "@/lib/types";
+import type { UserRole } from "@/lib/contracts/auth";
 import { cn } from "@/lib/utils";
 
 const patientKbPaths = ["/knowledge-bases", "/my-knowledge-bases", "/knowledge-base-requests"];

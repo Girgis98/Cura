@@ -1,4 +1,5 @@
-import type { ConversationState, EvidenceLabel, IsoDateTime } from "@/lib/types";
+import type { ConversationState, EvidenceLabel } from "@/lib/contracts/conversations";
+import type { IsoDateTime } from "@/lib/contracts/common";
 
 const dateTimeFormatter = new Intl.DateTimeFormat("en", {
   dateStyle: "medium",

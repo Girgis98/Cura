@@ -43,7 +43,9 @@ See [the architecture](docs/architecture.md), [RAG design](docs/rag-design.md),
 [handoff design](docs/handoff.md), [provider design](docs/provider-design.md),
 [security design](docs/security.md), [user workflows](docs/user-workflows.md),
 [workflow audit](docs/workflow-audit.md), and [API guide](docs/api.md) for the
-implementation boundaries.
+implementation boundaries. The maintained-source dependency evidence and
+Sentrux refactoring record are in
+[architecture quality](docs/architecture-quality.md).
 
 ## Quick start with Docker Compose
 
@@ -277,6 +279,7 @@ make frontend-check     # lint, type-check, and build
 make frontend-e2e       # install Chromium and run browser smoke tests
 make evaluation         # validate synthetic fixtures
 make docs-check         # verify required docs and relative documentation links
+make architecture-check # check maintained-source dependency constraints with Sentrux
 make compose-check      # validate Compose configuration
 make test-all           # run every verification suite (frontend runs in Playwright Docker)
 ~~~

@@ -21,7 +21,7 @@ import type {
   KnowledgeBaseRequestListResponse,
   KnowledgeBaseRequestResponse,
   KnowledgeBaseVisibility
-} from "@/lib/types";
+} from "@/lib/contracts/knowledge-bases";
 import { cn } from "@/lib/utils";
 
 type PortalMode = "available" | "mine" | "requests";

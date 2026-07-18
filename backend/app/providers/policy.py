@@ -9,24 +9,11 @@ from __future__ import annotations
 from dataclasses import dataclass
 from enum import StrEnum
 
+# Explicit aliases preserve this module's public provider-policy contract while
+# making the persisted enums the single implementation and type identity.
+from app.models.enums import AccessTier as AccessTier
+from app.models.enums import SensitiveDataPolicy as SensitiveDataPolicy
 from app.providers.base import ProviderError, ProviderErrorCode
-
-
-class AccessTier(StrEnum):
-    LOCAL = "local"
-    PERMANENT_FREE = "permanent_free"
-    FREE_TIER = "free_tier"
-    TRIAL_CREDIT = "trial_credit"
-    PAID = "paid"
-    UNKNOWN = "unknown"
-
-
-class SensitiveDataPolicy(StrEnum):
-    APPROVED = "approved"
-    DEIDENTIFIED_ONLY = "deidentified_only"
-    DEMO_ONLY = "demo_only"
-    BLOCKED = "blocked"
-    UNREVIEWED = "unreviewed"
 
 
 class DataUse(StrEnum):

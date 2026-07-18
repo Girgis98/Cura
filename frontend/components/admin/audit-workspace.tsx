@@ -9,7 +9,7 @@ import { Card, CardContent, CardHeader } from "@/components/ui/card";
 import { Input } from "@/components/ui/input";
 import { apiRequest, isApiError } from "@/lib/api";
 import { formatDateTime } from "@/lib/presentation";
-import type { AuditEvent, AuditEventListResponse } from "@/lib/types";
+import type { AuditEvent, AuditEventListResponse } from "@/lib/contracts/audit";
 
 export function AuditWorkspace() {
   const { session } = useAuth();

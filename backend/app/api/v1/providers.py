@@ -22,6 +22,12 @@ from app.models.enums import SensitiveDataPolicy
 from app.models.user import User, UserRole
 from app.providers import DEFAULT_PROVIDER_REGISTRY, ProviderError
 from app.providers.embedding_indexes import activate_embedding_index, start_embedding_rebuild
+from app.providers.presentation import (
+    model_profile_public,
+    provider_connection_public,
+    provider_model_public,
+    runtime_public,
+)
 from app.providers.service import (
     ProviderConfigurationError,
     _encrypt_credential,
@@ -31,13 +37,9 @@ from app.providers.service import (
     current_runtime_configuration,
     discover_models,
     is_zero_cost_model,
-    model_profile_public,
     normalize_connection_settings,
-    provider_connection_public,
-    provider_model_public,
     pull_ollama_model,
     rollback_runtime_configuration,
-    runtime_public,
     validate_model,
     validate_runtime_configuration,
 )

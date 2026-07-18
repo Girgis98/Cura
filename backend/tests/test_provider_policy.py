@@ -28,6 +28,16 @@ from app.providers.registry import (
 )
 
 
+def test_provider_policy_reuses_persisted_policy_enums() -> None:
+    """Provider policy and database persistence share one canonical vocabulary."""
+
+    from app.models.enums import AccessTier as PersistedAccessTier
+    from app.models.enums import SensitiveDataPolicy as PersistedSensitiveDataPolicy
+
+    assert AccessTier is PersistedAccessTier
+    assert SensitiveDataPolicy is PersistedSensitiveDataPolicy
+
+
 def test_catalog_contains_full_and_descriptor_provider_scope() -> None:
     expected = {
         ProviderType.OPENAI,

@@ -20,18 +20,12 @@ from app.models.domain import (
     ProviderModel as ProviderModelRecord,
 )
 from app.models.enums import (
-    AccessTier as ModelAccessTier,
-)
-from app.models.enums import (
     DeploymentMode as ModelDeploymentMode,
 )
 from app.models.enums import (
     EmbeddingIndexStatus,
     ModelProfileRole,
     ProviderConnectionStatus,
-)
-from app.models.enums import (
-    SensitiveDataPolicy as ModelSensitiveDataPolicy,
 )
 from app.models.user import User
 from app.observability.metrics import (
@@ -64,16 +58,32 @@ from app.providers.policy import (
     assert_provider_permitted,
     default_sensitive_data_policy,
 )
+
+# Explicit aliases preserve the established service-level presentation exports.
+# New route code imports the mappings from ``presentation`` directly.
+from app.providers.presentation import (
+    capabilities_json as _capabilities_json,
+)
+from app.providers.presentation import (
+    model_metadata_json as _model_metadata_json,
+)
+from app.providers.presentation import (
+    model_profile_public as model_profile_public,
+)
+from app.providers.presentation import (
+    provider_connection_public as provider_connection_public,
+)
+from app.providers.presentation import (
+    provider_model_public as provider_model_public,
+)
+from app.providers.presentation import (
+    runtime_public as runtime_public,
+)
 from app.providers.registry import DEFAULT_PROVIDER_REGISTRY, ProviderDescriptor
 from app.schemas.providers import (
-    ModelCapabilitiesPublic,
     ModelProfileCreate,
-    ModelProfilePublic,
     ProviderConnectionInput,
-    ProviderConnectionPublic,
-    ProviderModelPublic,
     RuntimeConfigurationInput,
-    RuntimeConfigurationPublic,
     RuntimeConfigurationValidation,
 )
 from app.security.crypto import CredentialCipher, CredentialEncryptionError, mask_secret
@@ -120,85 +130,6 @@ _SECRET_CONNECTION_FIELDS = frozenset({"api_key", "api_token", "bearer_token"})
 _ENDPOINT_CONNECTION_FIELDS = frozenset({"base_url", "endpoint"})
 
 
-def _model_capabilities(capabilities: ModelCapabilities) -> ModelCapabilitiesPublic:
-    return ModelCapabilitiesPublic(
-        chat=capabilities.chat,
-        streaming=capabilities.streaming,
-        embeddings=capabilities.embeddings,
-        reranking=capabilities.reranking,
-        structured_output=capabilities.structured_output,
-        tool_calling=capabilities.tool_calling,
-        vision=capabilities.vision,
-        context_window=capabilities.context_window,
-        max_output_tokens=capabilities.max_output_tokens,
-        embedding_dimensions=capabilities.embedding_dimensions,
-        input_cost_per_million=(
-            float(capabilities.input_cost_per_million)
-            if capabilities.input_cost_per_million is not None
-            else None
-        ),
-        output_cost_per_million=(
-            float(capabilities.output_cost_per_million)
-            if capabilities.output_cost_per_million is not None
-            else None
-        ),
-        capability_source=capabilities.capability_source.value,
-        last_verified_at=capabilities.last_verified_at,
-    )
-
-
-def _capabilities_json(capabilities: ModelCapabilities) -> dict[str, object]:
-    return _model_capabilities(capabilities).model_dump(mode="json")
-
-
-def _capabilities_from_json(value: dict[str, object]) -> ModelCapabilitiesPublic:
-    return ModelCapabilitiesPublic.model_validate(value)
-
-
-def _model_metadata_json(value: dict[str, str]) -> dict[str, object]:
-    """Widen provider-supplied scalar metadata for the JSON persistence field."""
-
-    return {key: item for key, item in value.items()}
-
-
-def provider_connection_public(connection: ProviderConnection) -> ProviderConnectionPublic:
-    settings = {
-        str(key): value
-        for key, value in (connection.connection_settings_json or {}).items()
-        if isinstance(value, (str, int, float, bool))
-    }
-    return ProviderConnectionPublic(
-        id=connection.id,
-        name=connection.name,
-        provider_type=connection.provider_type,
-        deployment_mode=connection.deployment_mode.value,
-        base_url=connection.base_url,
-        connection_settings=settings,
-        secret_hint=connection.secret_hint,
-        status=connection.status.value,
-        sensitive_data_policy=connection.sensitive_data_policy.value,
-        access_tier=connection.access_tier.value,
-        last_validated_at=connection.last_validated_at,
-        last_error_code=connection.last_error_code,
-        created_at=connection.created_at,
-        updated_at=connection.updated_at,
-    )
-
-
-def provider_model_public(model: ProviderModelRecord) -> ProviderModelPublic:
-    return ProviderModelPublic(
-        id=model.id,
-        provider_model_id=model.provider_model_id,
-        display_name=model.display_name,
-        capabilities=_capabilities_from_json(model.capabilities_json),
-        context_window=model.context_window,
-        embedding_dimensions=model.embedding_dimensions,
-        pricing=model.pricing_json,
-        last_validated_at=model.last_validated_at,
-        status=model.status,
-    )
-
-
 def is_zero_cost_model(model: ProviderModelRecord) -> bool:
     """Use live discovery pricing, not a provider-specific name suffix."""
 
@@ -210,20 +141,6 @@ def is_zero_cost_model(model: ProviderModelRecord) -> bool:
         return Decimal(str(prompt)) == Decimal("0") and Decimal(str(completion)) == Decimal("0")
     except (InvalidOperation, ValueError):
         return False
-
-
-def model_profile_public(profile: ModelProfile) -> ModelProfilePublic:
-    return ModelProfilePublic(
-        id=profile.id,
-        name=profile.name,
-        role=profile.role.value,
-        provider_connection_id=profile.provider_connection_id,
-        provider_model_id=profile.provider_model_id,
-        settings=profile.settings_json,
-        is_enabled=profile.is_enabled,
-        created_at=profile.created_at,
-        updated_at=profile.updated_at,
-    )
 
 
 def _coerce_tier(value: str | None, descriptor: ProviderDescriptor) -> AccessTier:
@@ -402,8 +319,10 @@ def create_connection(
         credential_ciphertext=ciphertext,
         secret_hint=hint,
         status=ProviderConnectionStatus.DRAFT,
-        sensitive_data_policy=ModelSensitiveDataPolicy(policy.value),
-        access_tier=ModelAccessTier(tier.value),
+        # These policy types are the persisted enums too. Keeping a single
+        # vocabulary prevents lossy value-to-value conversion at this boundary.
+        sensitive_data_policy=policy,
+        access_tier=tier,
         allow_local_to_cloud_fallback=payload.allow_local_to_cloud_fallback,
         created_by=actor.id,
     )
@@ -721,8 +640,8 @@ def validate_runtime_configuration(
         errors.append("Explicit privacy acknowledgement is required for local-to-cloud fallback")
     for connection in connections:
         usage_policy = ProviderUsagePolicy(
-            access_tier=AccessTier(connection.access_tier.value),
-            sensitive_data_policy=SensitiveDataPolicy(connection.sensitive_data_policy.value),
+            access_tier=connection.access_tier,
+            sensitive_data_policy=connection.sensitive_data_policy,
             is_local_provider=connection.deployment_mode == ModelDeploymentMode.LOCAL,
             allow_local_to_cloud_fallback=connection.allow_local_to_cloud_fallback,
         )
@@ -755,29 +674,6 @@ def validate_runtime_configuration(
         errors=errors,
         context_leaves_private_environment=context_leaves,
         embedding_index_status=index_status,
-    )
-
-
-def _runtime_public(session: Session, config: RuntimeConfiguration) -> RuntimeConfigurationPublic:
-    policy = config.privacy_policy_json
-    active_index = session.scalar(
-        select(EmbeddingIndex).where(EmbeddingIndex.status == EmbeddingIndexStatus.ACTIVE)
-    )
-    return RuntimeConfigurationPublic(
-        id=config.id,
-        version=config.version,
-        deployment_mode=config.deployment_mode.value,
-        generation_profile_id=config.generation_profile_id,
-        embedding_profile_id=config.embedding_profile_id,
-        reranking_profile_id=config.reranking_profile_id,
-        safety_profile_id=config.safety_profile_id,
-        context_leaves_private_environment=bool(
-            policy.get("context_leaves_private_environment", False)
-        ),
-        local_to_cloud_fallback_allowed=bool(policy.get("local_to_cloud_fallback_allowed", False)),
-        embedding_index_status=active_index.status.value if active_index else None,
-        activated_at=config.activated_at,
-        retired_at=config.retired_at,
     )
 
 
@@ -834,10 +730,6 @@ def current_runtime_configuration(session: Session) -> RuntimeConfiguration | No
     return session.scalar(
         select(RuntimeConfiguration).where(RuntimeConfiguration.is_active.is_(True))
     )
-
-
-def runtime_public(session: Session, config: RuntimeConfiguration) -> RuntimeConfigurationPublic:
-    return _runtime_public(session, config)
 
 
 def rollback_runtime_configuration(

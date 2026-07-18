@@ -1,9 +1,9 @@
-"""Pure document-processing primitives used by the durable ingestion worker.
+"""Public pure document-processing primitives.
 
-This package deliberately has no database, HTTP, storage, or configuration
-dependencies.  It turns a trusted local file path into immutable parse records,
-normalizes the extracted text, creates provenance-aware chunks, and reports
-potentially hostile instructions found in source material.
+The package export surface deliberately contains only parser, normalization,
+chunking, and scanning primitives. Durable database-backed worker use cases
+remain in their explicit internal modules rather than leaking through this
+feature-level public interface.
 """
 
 from app.ingestion.chunking import chunk_document, count_tokens

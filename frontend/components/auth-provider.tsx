@@ -3,7 +3,7 @@
 import { createContext, useCallback, useContext, useEffect, useMemo, useState } from "react";
 
 import { AUTH_SESSION_INVALID_EVENT, apiRequest, isApiError } from "@/lib/api";
-import type { PublicUser } from "@/lib/types";
+import type { PublicUser } from "@/lib/contracts/auth";
 
 interface AuthSession {
   accessToken: string;

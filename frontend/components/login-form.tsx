@@ -8,7 +8,7 @@ import { Button } from "@/components/ui/button";
 import { Card, CardContent, CardHeader } from "@/components/ui/card";
 import { Input } from "@/components/ui/input";
 import { login } from "@/lib/api";
-import type { UserRole } from "@/lib/types";
+import type { UserRole } from "@/lib/contracts/auth";
 import { isShellV2Enabled } from "@/lib/ui-flags";
 
 const destinationByRole: Record<UserRole, string> = {
