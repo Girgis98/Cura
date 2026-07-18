@@ -7,13 +7,17 @@ from sqlalchemy.orm import Session
 
 from app.audit.service import record_audit_event
 from app.ingestion.storage import DocumentStorage, ValidatedUpload
-from app.models.domain import Document, IngestionJob
-from app.models.enums import DocumentStatus, IngestionJobStatus
+from app.models.domain import Document, IngestionJob, KnowledgeBase
+from app.models.enums import DocumentStatus, IngestionJobStatus, KnowledgeBaseStatus
 from app.models.user import User
 
 
 class DuplicateDocumentError(ValueError):
     """A document with the same checksum already exists in the knowledge base."""
+
+
+class DocumentAssignmentError(ValueError):
+    """A document cannot be attached to the requested knowledge-base space."""
 
 
 def create_queued_document(
@@ -23,19 +27,26 @@ def create_queued_document(
     title: str,
     created_by: User,
     storage: DocumentStorage,
-    knowledge_base_id: str,
+    knowledge_base_id: str | None,
     collection: str = "default",
     language: str | None = None,
 ) -> Document:
     """Persist an immutable source record and durable ingestion job atomically."""
 
-    duplicate = session.scalar(
-        select(Document).where(
-            Document.checksum == upload.checksum,
-            Document.knowledge_base_id == knowledge_base_id,
-            Document.status != DocumentStatus.DELETED,
+    duplicate_filters = [
+        Document.checksum == upload.checksum,
+        Document.status != DocumentStatus.DELETED,
+    ]
+    if knowledge_base_id is None:
+        # Pending request attachments are isolated records, not library
+        # uploads, and must not block a staff member from ingesting the same
+        # source into the reusable library.
+        duplicate_filters.extend(
+            [Document.knowledge_base_id.is_(None), Document.knowledge_base_request_id.is_(None)]
         )
-    )
+    else:
+        duplicate_filters.append(Document.knowledge_base_id == knowledge_base_id)
+    duplicate = session.scalar(select(Document).where(*duplicate_filters))
     if duplicate is not None:
         raise DuplicateDocumentError("An identical active document already exists")
     normalized_title = " ".join(title.split()) or Path(upload.filename).stem
@@ -76,6 +87,67 @@ def create_queued_document(
             "mime_type": upload.media_type,
             "content_bytes": len(upload.content),
         },
+    )
+    session.flush()
+    return document
+
+
+def assign_document_to_space(
+    session: Session,
+    *,
+    document: Document,
+    space: KnowledgeBase,
+    actor: User,
+) -> Document:
+    """Attach a ready library document to one published or draft space.
+
+    A document has one active space assignment in the current schema. This
+    keeps retrieval scope unambiguous while allowing staff to reuse an
+    ingested source by unassigning it before assigning it elsewhere.
+    """
+
+    if space.status == KnowledgeBaseStatus.ARCHIVED:
+        raise DocumentAssignmentError("Archived knowledge bases cannot accept documents")
+    if document.status != DocumentStatus.READY:
+        raise DocumentAssignmentError("Only ready documents can be assigned to a space")
+    if document.knowledge_base_id == space.id:
+        return document
+    if document.knowledge_base_id is not None:
+        raise DocumentAssignmentError(
+            "Document is already assigned to another space; remove that assignment first"
+        )
+    document.knowledge_base_id = space.id
+    record_audit_event(
+        session,
+        action="document.assigned_to_knowledge_base",
+        resource_type="document",
+        resource_id=document.id,
+        actor_id=actor.id,
+        metadata={"knowledge_base_id": space.id},
+    )
+    session.flush()
+    return document
+
+
+def unassign_document_from_space(
+    session: Session,
+    *,
+    document: Document,
+    space: KnowledgeBase,
+    actor: User,
+) -> Document:
+    """Remove a document from a space while retaining its ingested chunks."""
+
+    if document.knowledge_base_id != space.id:
+        raise DocumentAssignmentError("Document is not assigned to this space")
+    document.knowledge_base_id = None
+    record_audit_event(
+        session,
+        action="document.unassigned_from_knowledge_base",
+        resource_type="document",
+        resource_id=document.id,
+        actor_id=actor.id,
+        metadata={"knowledge_base_id": space.id},
     )
     session.flush()
     return document

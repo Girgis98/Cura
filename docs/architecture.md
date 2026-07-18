@@ -31,7 +31,9 @@ flowchart LR
     GEN --> CITE[Citation and output validation]
     CITE --> CONV
 
-    ADMIN_UPLOAD[Staff space upload] --> STORE[Private document storage]
+    ADMIN_UPLOAD[Staff upload / document library] --> STORE[Private document storage]
+    STORE --> ASSIGN[Explicit one-space document assignment]
+    ASSIGN --> SPACE_RETRIEVAL[Published-space retrieval scope]
     PATIENT_UPLOAD[Patient KB request upload] --> PENDING[Pending isolated files]
     PENDING --> REVIEW[Review and validation]
     REVIEW -->|approved only| STORE
@@ -78,7 +80,8 @@ state. Selecting a different space always starts a new conversation rather
 than mixing evidence or transcript context.
 
 Staff members create a draft space, choose its per-space ingestion/retrieval
-settings, upload documents, and publish only once every document is ready.
+settings, upload documents, assign ready library sources, and publish only
+once every assigned document is ready.
 Patients may create a separate request in `draft`, attach files, and submit it
 for review. Those files have `PENDING_REVIEW` status, no knowledge-base ID,
 and no ingestion job or searchable chunks. The server enforces the request
@@ -140,9 +143,11 @@ stream is interrupted.
 
 ### Document ingestion
 
-1. A staff upload to a draft/published space applies size, extension,
+1. A staff upload to the document library or a draft/published space applies size, extension,
    MIME/content, checksum, and duplicate checks before private storage and a
-   durable ingestion-job record. A patient-request upload is stored in the
+   durable ingestion-job record. A library upload has no knowledge-base
+   assignment and is therefore never included in patient retrieval until a
+   staff member explicitly assigns it. A patient-request upload is stored in the
    same private storage but remains isolated with no ingestion job until an
    authorized approval.
 2. The worker extracts text and provenance: PyMuPDF4LLM retains PDF Markdown

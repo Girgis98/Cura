@@ -60,11 +60,30 @@ export interface RetrievalTestResult {
   dense_rank: number | null;
   lexical_rank: number | null;
   reranker_rank: number | null;
+  dense_score: number | null;
+  lexical_score: number | null;
+  fusion_score: number | null;
+  reranker_score: number | null;
+}
+
+export interface RetrievalStageDiagnostics {
+  enabled: boolean;
+  candidate_count: number;
+  returned_count: number;
+  top_k: number | null;
+  index_version: number | null;
+  provider: string | null;
+  model: string | null;
+  skipped_reason: string | null;
 }
 
 export interface RetrievalTestResponse {
   items: RetrievalTestResult[];
   index_version: number | null;
+  dense: RetrievalStageDiagnostics;
+  lexical: RetrievalStageDiagnostics;
+  fusion: RetrievalStageDiagnostics;
+  reranking: RetrievalStageDiagnostics;
 }
 
 export type KnowledgeBaseVisibility = "public" | "restricted" | "private";

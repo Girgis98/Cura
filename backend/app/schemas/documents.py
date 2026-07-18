@@ -28,6 +28,10 @@ class DocumentResponse(BaseModel):
     document: DocumentPublic
 
 
+class DocumentAssignmentRequest(BaseModel):
+    knowledge_base_id: Annotated[str, Field(min_length=1, max_length=36)]
+
+
 class DocumentListResponse(BaseModel):
     items: list[DocumentPublic]
     next_cursor: str | None = None
@@ -75,8 +79,27 @@ class RetrievalTestResult(BaseModel):
     dense_rank: int | None = None
     lexical_rank: int | None = None
     reranker_rank: int | None = None
+    dense_score: float | None = None
+    lexical_score: float | None = None
+    fusion_score: float | None = None
+    reranker_score: float | None = None
+
+
+class RetrievalStageDiagnostics(BaseModel):
+    enabled: bool
+    candidate_count: int
+    returned_count: int
+    top_k: int | None = None
+    index_version: int | None = None
+    provider: str | None = None
+    model: str | None = None
+    skipped_reason: str | None = None
 
 
 class RetrievalTestResponse(BaseModel):
     items: list[RetrievalTestResult]
     index_version: int | None = None
+    dense: RetrievalStageDiagnostics
+    lexical: RetrievalStageDiagnostics
+    fusion: RetrievalStageDiagnostics
+    reranking: RetrievalStageDiagnostics

@@ -23,6 +23,7 @@ from app.conversations.service import create_patient_message, visible_messages
 from app.core.config import get_settings
 from app.models.domain import (
     Conversation,
+    EmbeddingIndex,
     Message,
     MessageCitation,
     ModelProfile,
@@ -327,8 +328,9 @@ async def _embed_query(
     session: Session,
     query: str,
     runtime: RuntimeConfiguration,
+    embedding_index: EmbeddingIndex | None = None,
 ) -> tuple[list[float] | None, int | None, str | None]:
-    index = get_active_embedding_index(session)
+    index = embedding_index or get_active_embedding_index(session)
     if index is None or runtime.embedding_profile_id is None:
         return None, None, None
     profile = session.get(ModelProfile, runtime.embedding_profile_id)

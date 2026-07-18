@@ -138,6 +138,31 @@ const publishedKnowledgeBase = {
   updated_at: "2026-01-01T00:00:00Z"
 };
 
+const libraryDocument = {
+  id: "library-document-e2e",
+  knowledge_base_id: null,
+  title: "Library medication guide",
+  filename: "medication-guide.md",
+  version: 1,
+  checksum: "library-checksum",
+  status: "ready",
+  mime_type: "text/markdown",
+  page_count: 2,
+  chunk_count: 3,
+  parser_name: "markdown-it-py",
+  embedding_index_version: 1,
+  indexed_at: "2026-01-01T00:00:00Z",
+  failure_reason: null,
+  created_at: "2026-01-01T00:00:00Z"
+};
+
+const assignedDocument = {
+  ...libraryDocument,
+  id: "assigned-document-e2e",
+  knowledge_base_id: publishedKnowledgeBase.id,
+  title: "Assigned patient guide"
+};
+
 const underReviewRequest = {
   id: "request-review-e2e",
   name: "Synthetic private knowledge request",
@@ -215,6 +240,7 @@ type ApiMockOptions = {
   spaces?: object[];
   requests?: object[];
   requestDetails?: Record<string, object>;
+  documents?: object[];
 };
 
 async function installApiMocks(page: Page, role: TestRole, options: ApiMockOptions = {}) {
@@ -222,6 +248,7 @@ async function installApiMocks(page: Page, role: TestRole, options: ApiMockOptio
   const conversations = options.conversations ?? [];
   const spaces = options.spaces ?? [publishedKnowledgeBase];
   const requests = options.requests ?? [];
+  const documents = options.documents ?? [];
 
   await page.route("**/api/v1/**", async (route) => {
     const request = route.request();
@@ -286,6 +313,29 @@ async function installApiMocks(page: Page, role: TestRole, options: ApiMockOptio
       await route.fulfill({
         contentType: "application/json",
         body: JSON.stringify({ items: spaces })
+      });
+      return;
+    }
+
+    if (pathname.endsWith("/documents") && request.method() === "GET") {
+      await route.fulfill({
+        contentType: "application/json",
+        body: JSON.stringify({ items: documents })
+      });
+      return;
+    }
+
+    const assignmentMatch = pathname.match(/\/documents\/([^/]+)\/(assign|unassign)$/);
+    if (assignmentMatch && request.method() === "POST") {
+      const documentId = assignmentMatch[1];
+      const document = documents.find((item) => (item as { id?: string }).id === documentId) as { id: string; knowledge_base_id: string | null } | undefined;
+      if (document) {
+        const payload = request.postDataJSON() as { knowledge_base_id: string };
+        document.knowledge_base_id = assignmentMatch[2] === "assign" ? payload.knowledge_base_id : null;
+      }
+      await route.fulfill({
+        contentType: "application/json",
+        body: JSON.stringify({ document })
       });
       return;
     }
@@ -686,6 +736,26 @@ test("admin can sign in and render administration", async ({ page }) => {
   await expect(page.getByRole("link", { name: "Users & roles", exact: true })).toBeVisible();
   await expect(page.getByRole("link", { name: "Audit logs", exact: true })).toBeVisible();
   await expect(page.getByRole("link", { name: "Chat", exact: true })).toHaveCount(0);
+});
+
+test("admin can inspect and change space document assignments", async ({ page }) => {
+  await installApiMocks(page, "admin", { documents: [libraryDocument, assignedDocument] });
+  await signIn(page, "admin");
+  await page.getByRole("link", { name: "Open knowledge base" }).click();
+
+  await expect(page).toHaveURL(/\/admin\/knowledge-base$/);
+  await expect(page.getByRole("heading", { name: "Synthetic patient guide sources" })).toBeVisible();
+  await expect(page.getByText("Assigned patient guide", { exact: true })).toBeVisible();
+  await expect(page.getByText("Unassigned ingested sources", { exact: true })).toBeVisible();
+  await expect(page.getByText("Library medication guide", { exact: true })).toBeVisible();
+
+  await page.getByRole("button", { name: "Add to selected space" }).click();
+  await expect(page.getByText("0 unassigned", { exact: true })).toBeVisible();
+  const assignedRow = page.getByRole("row").filter({ hasText: "Library medication guide" });
+  await expect(assignedRow.getByRole("button", { name: "Remove from space" })).toBeVisible();
+  page.once("dialog", (dialog) => void dialog.accept());
+  await assignedRow.getByRole("button", { name: "Remove from space" }).click();
+  await expect(page.getByText("1 unassigned", { exact: true })).toBeVisible();
 });
 
 test("admin can change a user's fixed role with confirmation and inspect audit history", async ({ page }) => {

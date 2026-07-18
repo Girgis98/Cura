@@ -68,6 +68,8 @@ EXPECTED_OPERATIONS: dict[str, frozenset[str]] = {
     "/api/v1/documents/{document_id}/preview": frozenset({"get"}),
     "/api/v1/documents/{document_id}/reindex": frozenset({"post"}),
     "/api/v1/documents/{document_id}/disable": frozenset({"post"}),
+    "/api/v1/documents/{document_id}/assign": frozenset({"post"}),
+    "/api/v1/documents/{document_id}/unassign": frozenset({"post"}),
     "/api/v1/retrieval/test": frozenset({"post"}),
     "/api/v1/providers/catalog": frozenset({"get"}),
     "/api/v1/provider-connections/test": frozenset({"post"}),

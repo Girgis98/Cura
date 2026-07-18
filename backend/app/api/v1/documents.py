@@ -10,11 +10,14 @@ from app.api.dependencies import require_roles
 from app.core.config import get_settings
 from app.db.session import get_db
 from app.ingestion.service import (
+    DocumentAssignmentError,
     DuplicateDocumentError,
+    assign_document_to_space,
     create_queued_document,
     delete_document,
     disable_document,
     queue_reindex,
+    unassign_document_from_space,
 )
 from app.ingestion.storage import DocumentStorage, UploadValidationError, validate_upload
 from app.knowledge_bases.service import KnowledgeBaseAccessError, ensure_space_access
@@ -22,6 +25,7 @@ from app.models.domain import Document, DocumentChunk
 from app.models.enums import DocumentStatus, KnowledgeBaseStatus
 from app.models.user import User, UserRole
 from app.schemas.documents import (
+    DocumentAssignmentRequest,
     DocumentChunkPreview,
     DocumentListResponse,
     DocumentPreviewResponse,
@@ -67,7 +71,7 @@ async def upload_document(
     current_user: StaffOnly,
     session: DbSession,
     file: Annotated[UploadFile, File(...)],
-    knowledge_base_id: Annotated[str, Form(min_length=1, max_length=36)],
+    knowledge_base_id: Annotated[str | None, Form(min_length=1, max_length=36)] = None,
     title: Annotated[str, Form(max_length=500)] = "",
     collection: Annotated[str, Form(max_length=120)] = "default",
     language: Annotated[str | None, Form(max_length=32)] = None,
@@ -78,13 +82,16 @@ async def upload_document(
     content = await file.read(settings.max_upload_bytes + 1)
     await file.close()
     try:
-        space = ensure_space_access(
-            session,
-            knowledge_base_id=knowledge_base_id,
-            user=current_user,
-            require_published=False,
-        )
-        if space.status == KnowledgeBaseStatus.ARCHIVED:
+        if knowledge_base_id:
+            space = ensure_space_access(
+                session,
+                knowledge_base_id=knowledge_base_id,
+                user=current_user,
+                require_published=False,
+            )
+        else:
+            space = None
+        if space is not None and space.status == KnowledgeBaseStatus.ARCHIVED:
             raise ValueError("Archived knowledge bases cannot accept new documents")
         upload = validate_upload(
             filename=file.filename,
@@ -150,6 +157,60 @@ def read_document(
 ) -> DocumentResponse:
     del current_user
     return DocumentResponse(document=_document_public(_document_or_404(session, document_id)))
+
+
+@router.post("/{document_id}/assign", response_model=DocumentResponse)
+def assign_document(
+    document_id: str,
+    payload: DocumentAssignmentRequest,
+    current_user: StaffOnly,
+    session: DbSession,
+) -> DocumentResponse:
+    document = _document_or_404(session, document_id)
+    try:
+        space = ensure_space_access(
+            session,
+            knowledge_base_id=payload.knowledge_base_id,
+            user=current_user,
+            require_published=False,
+        )
+        assign_document_to_space(session, document=document, space=space, actor=current_user)
+        session.commit()
+        session.refresh(document)
+    except (DocumentAssignmentError, ValueError) as error:
+        session.rollback()
+        raise HTTPException(status_code=409, detail=str(error)) from error
+    except (KnowledgeBaseAccessError, LookupError) as error:
+        session.rollback()
+        raise HTTPException(status_code=403, detail="Knowledge base is not available") from error
+    return DocumentResponse(document=_document_public(document))
+
+
+@router.post("/{document_id}/unassign", response_model=DocumentResponse)
+def unassign_document(
+    document_id: str,
+    payload: DocumentAssignmentRequest,
+    current_user: StaffOnly,
+    session: DbSession,
+) -> DocumentResponse:
+    document = _document_or_404(session, document_id)
+    try:
+        space = ensure_space_access(
+            session,
+            knowledge_base_id=payload.knowledge_base_id,
+            user=current_user,
+            require_published=False,
+        )
+        unassign_document_from_space(session, document=document, space=space, actor=current_user)
+        session.commit()
+        session.refresh(document)
+    except (DocumentAssignmentError, ValueError) as error:
+        session.rollback()
+        raise HTTPException(status_code=409, detail=str(error)) from error
+    except (KnowledgeBaseAccessError, LookupError) as error:
+        session.rollback()
+        raise HTTPException(status_code=403, detail="Knowledge base is not available") from error
+    return DocumentResponse(document=_document_public(document))
 
 
 @router.get("/{document_id}/preview", response_model=DocumentPreviewResponse)

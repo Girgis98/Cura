@@ -107,6 +107,11 @@ identity solution.
    synthetic files from evaluation/knowledge_base/, wait for them to become
    ready, then publish the space. Inspect extracted chunks or use the
    space-scoped retrieval test before publication.
+   For reusable sources, choose **Ingested document library (unassigned)**
+   during upload; after ingestion is ready, add the source to the selected
+   space from the library table. Removing it from a space returns it to the
+   library and excludes it from future retrieval without deleting its stored
+   chunks or historical citation snapshots.
 4. Alternatively, sign in as the patient and open **Knowledge bases →
    Requests**. Save a request with one or more files, submit it, then sign in
    as a moderator to validate, preview, and approve it. Until approval, the

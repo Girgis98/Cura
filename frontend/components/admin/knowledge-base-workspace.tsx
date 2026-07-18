@@ -1,7 +1,7 @@
 "use client";
 
 import { ChangeEvent, FormEvent, useCallback, useEffect, useMemo, useState } from "react";
-import { RefreshCw, Search, Trash2, Upload, UserMinus, UserPlus, XCircle } from "lucide-react";
+import { FolderPlus, RefreshCw, Search, Trash2, Unlink, Upload, UserMinus, UserPlus, XCircle } from "lucide-react";
 
 import { useAuth } from "@/components/auth-provider";
 import { Button } from "@/components/ui/button";
@@ -40,6 +40,10 @@ function statusTone(status: KnowledgeDocument["status"]): "positive" | "warning"
   return "neutral";
 }
 
+function scoreLabel(score: number | null): string {
+  return score === null ? "—" : score.toFixed(4);
+}
+
 export function KnowledgeBaseWorkspace() {
   const { session } = useAuth();
   const [documents, setDocuments] = useState<KnowledgeDocument[]>([]);
@@ -62,6 +66,7 @@ export function KnowledgeBaseWorkspace() {
   const [title, setTitle] = useState("");
   const [collection, setCollection] = useState("default");
   const [language, setLanguage] = useState("");
+  const [uploadTarget, setUploadTarget] = useState<"selected_space" | "library">("selected_space");
   const [query, setQuery] = useState("");
   const [results, setResults] = useState<RetrievalTestResponse | null>(null);
   const [loading, setLoading] = useState(true);
@@ -74,9 +79,19 @@ export function KnowledgeBaseWorkspace() {
     () => documents.filter((document) => document.knowledge_base_id === selectedKnowledgeBaseId),
     [documents, selectedKnowledgeBaseId]
   );
+  const libraryDocuments = useMemo(
+    () => documents.filter((document) => document.knowledge_base_id === null),
+    [documents]
+  );
+  const assignedElsewhereDocuments = useMemo(
+    () => documents.filter(
+      (document) => document.knowledge_base_id !== null && document.knowledge_base_id !== selectedKnowledgeBaseId
+    ),
+    [documents, selectedKnowledgeBaseId]
+  );
   const hasActiveIngestion = useMemo(
-    () => scopedDocuments.some((document) => document.status === "queued" || document.status === "processing"),
-    [scopedDocuments]
+    () => documents.some((document) => document.status === "queued" || document.status === "processing"),
+    [documents]
   );
 
   const effectiveOverlapTokens = useMemo(() => {
@@ -218,12 +233,14 @@ export function KnowledgeBaseWorkspace() {
     setError(null);
     const formData = new FormData();
     formData.set("file", file);
-    if (!selectedKnowledgeBaseId) {
+    if (uploadTarget === "selected_space" && !selectedKnowledgeBaseId) {
       setError("Create or select a knowledge-base space before uploading documents.");
       setWorking(null);
       return;
     }
-    formData.set("knowledge_base_id", selectedKnowledgeBaseId);
+    if (uploadTarget === "selected_space") {
+      formData.set("knowledge_base_id", selectedKnowledgeBaseId);
+    }
     formData.set("title", title);
     formData.set("collection", collection || "default");
     if (language.trim()) {
@@ -243,6 +260,29 @@ export function KnowledgeBaseWorkspace() {
       await selectDocument(response.document);
     } catch (requestError) {
       setError(isApiError(requestError) ? requestError.message : "Unable to upload the document.");
+    } finally {
+      setWorking(null);
+    }
+  }
+
+  async function updateDocumentAssignment(document: KnowledgeDocument, action: "assign" | "unassign") {
+    if (!accessToken || !selectedKnowledgeBaseId) return;
+    if (action === "unassign" && !window.confirm(`Remove ${document.title} from ${selectedSpace?.name ?? "this space"}?`)) {
+      return;
+    }
+    setWorking(`${action}-${document.id}`);
+    setError(null);
+    try {
+      const response = await apiRequest<DocumentResponse>(`/documents/${document.id}/${action}`, {
+        method: "POST",
+        accessToken,
+        json: { knowledge_base_id: selectedKnowledgeBaseId }
+      });
+      setDocuments((current) => current.map((item) => item.id === response.document.id ? response.document : item));
+      setSelectedDocument((current) => current?.id === response.document.id ? response.document : current);
+      if (selectedDocument?.id === response.document.id) setPreview(null);
+    } catch (requestError) {
+      setError(isApiError(requestError) ? requestError.message : `Unable to ${action} the document.`);
     } finally {
       setWorking(null);
     }
@@ -612,6 +652,14 @@ export function KnowledgeBaseWorkspace() {
             <CardContent>
               <form className="space-y-4" onSubmit={(event) => void uploadDocument(event)}>
                 <label className="block space-y-1.5 text-sm font-medium text-ink">
+                  Add to
+                  <select className="cura-field" value={uploadTarget} onChange={(event) => setUploadTarget(event.target.value as "selected_space" | "library")} disabled={working !== null}>
+                    <option value="selected_space">Selected space{selectedSpace ? ` · ${selectedSpace.name}` : ""}</option>
+                    <option value="library">Ingested document library (unassigned)</option>
+                  </select>
+                  <span className="block text-xs font-normal leading-5 text-ink-muted">Library uploads are ingested and can be assigned to a space after they reach Ready.</span>
+                </label>
+                <label className="block space-y-1.5 text-sm font-medium text-ink">
                   File
                   <Input
                     type="file"
@@ -632,9 +680,9 @@ export function KnowledgeBaseWorkspace() {
                   Language (optional)
                   <Input value={language} onChange={(event) => setLanguage(event.target.value)} maxLength={32} placeholder="en" />
                 </label>
-                <Button type="submit" className="w-full" disabled={working !== null || !selectedKnowledgeBaseId || selectedSpace?.status === "archived"}>
+                <Button type="submit" className="w-full" disabled={working !== null || (uploadTarget === "selected_space" && (!selectedKnowledgeBaseId || selectedSpace?.status === "archived"))}>
                   <Upload className="mr-2 h-4 w-4" aria-hidden="true" />
-                  {working === "upload" ? "Uploading…" : "Upload document"}
+                  {working === "upload" ? "Uploading…" : uploadTarget === "library" ? "Ingest into library" : "Upload to selected space"}
                 </Button>
               </form>
             </CardContent>
@@ -655,6 +703,39 @@ export function KnowledgeBaseWorkspace() {
               </form>
             </CardContent>
           </Card>
+          {results ? (
+            <Card>
+              <CardHeader>
+                <p className="cura-eyebrow">Retrieval diagnostics</p>
+                <h2 className="text-lg font-bold">Dense + exact search pipeline</h2>
+                <p className="mt-1 text-xs leading-5 text-ink-muted">Index {results.index_version ?? "not available"}. Scores are provider/database diagnostics, not confidence.</p>
+              </CardHeader>
+              <CardContent className="space-y-4">
+                <div className="grid gap-2 sm:grid-cols-2">
+                  <div className="rounded-lg border border-line/20 p-3 text-xs"><p className="font-semibold text-ink">Semantic (dense)</p><p className="mt-1 text-ink-muted">{results.dense.enabled ? `${results.dense.returned_count} candidates` : "Disabled"} · top {results.dense.top_k ?? "—"}</p><p className="mt-1 text-ink-soft">{results.dense.provider ?? "—"}{results.dense.model ? ` · ${results.dense.model}` : ""}</p>{results.dense.skipped_reason ? <p className="mt-1 text-[rgb(var(--danger-fg))]">{results.dense.skipped_reason}</p> : null}</div>
+                  <div className="rounded-lg border border-line/20 p-3 text-xs"><p className="font-semibold text-ink">Exact / lexical</p><p className="mt-1 text-ink-muted">{results.lexical.returned_count} candidates · top {results.lexical.top_k ?? "—"}</p><p className="mt-1 text-ink-soft">PostgreSQL full-text search</p></div>
+                  <div className="rounded-lg border border-line/20 p-3 text-xs"><p className="font-semibold text-ink">RRF fusion</p><p className="mt-1 text-ink-muted">{results.fusion.candidate_count} inputs → {results.fusion.returned_count} deduplicated</p><p className="mt-1 text-ink-soft">Reciprocal rank fusion (k=60)</p></div>
+                  <div className="rounded-lg border border-line/20 p-3 text-xs"><p className="font-semibold text-ink">Cross-encoder reranking</p><p className="mt-1 text-ink-muted">{results.reranking.enabled ? `${results.reranking.returned_count} ranked` : "Skipped"}</p><p className="mt-1 text-ink-soft">{results.reranking.provider ?? "Optional stage"}{results.reranking.model ? ` · ${results.reranking.model}` : ""}</p>{results.reranking.skipped_reason ? <p className="mt-1 text-ink-muted">{results.reranking.skipped_reason}</p> : null}</div>
+                </div>
+                {results.items.length === 0 ? <p className="text-sm text-ink-muted">No matching chunks were found.</p> : null}
+                {results.items.map((result) => (
+                  <article key={result.chunk_id} className="rounded-lg border border-line/20 p-4 text-sm">
+                    <div className="flex flex-wrap items-center justify-between gap-3">
+                      <p className="font-semibold text-ink">#{result.rank} {result.document_title}</p>
+                      <p className="text-xs text-ink-soft">Version {result.document_version}{result.page_number ? ` · page ${result.page_number}` : ""}{result.section_title ? ` · ${result.section_title}` : ""}</p>
+                    </div>
+                    <div className="mt-3 grid gap-2 text-xs text-ink-muted sm:grid-cols-2">
+                      <p><span className="font-semibold text-ink">Dense:</span> rank {result.dense_rank ?? "—"} · score {scoreLabel(result.dense_score)}</p>
+                      <p><span className="font-semibold text-ink">Exact:</span> rank {result.lexical_rank ?? "—"} · score {scoreLabel(result.lexical_score)}</p>
+                      <p><span className="font-semibold text-ink">Fusion:</span> RRF score {scoreLabel(result.fusion_score)}</p>
+                      <p><span className="font-semibold text-ink">Reranker:</span> rank {result.reranker_rank ?? "—"} · score {scoreLabel(result.reranker_score)}</p>
+                    </div>
+                    <p className="mt-2 leading-6 text-ink-muted">{result.excerpt}</p>
+                  </article>
+                ))}
+              </CardContent>
+            </Card>
+          ) : null}
         </div>
 
         <div className="space-y-6">
@@ -662,8 +743,8 @@ export function KnowledgeBaseWorkspace() {
             <CardHeader>
               <div className="flex flex-wrap items-center justify-between gap-3">
                 <div>
-                  <p className="cura-eyebrow">Documents</p>
-                  <h2 className="text-lg font-bold">Ingestion status</h2>
+                  <p className="cura-eyebrow">Assigned documents</p>
+                  <h2 className="text-lg font-bold">{selectedSpace ? `${selectedSpace.name} sources` : "Select a space"}</h2>
                 </div>
                 {hasActiveIngestion ? <StatusBadge tone="warning">Polling active jobs</StatusBadge> : null}
               </div>
@@ -671,7 +752,7 @@ export function KnowledgeBaseWorkspace() {
             <CardContent className="overflow-x-auto">
               {loading ? <p className="text-sm text-ink-muted">Loading documents…</p> : null}
               {!loading && scopedDocuments.length === 0 ? (
-                <p className="text-sm leading-6 text-ink-muted">No documents have been uploaded yet.</p>
+                <p className="text-sm leading-6 text-ink-muted">No documents are assigned to this space. Add a Ready document from the ingested library below or upload directly here.</p>
               ) : null}
               {scopedDocuments.length > 0 ? (
                 <table className="min-w-full text-left text-sm">
@@ -720,6 +801,10 @@ export function KnowledgeBaseWorkspace() {
                               <XCircle className="mr-1 h-3.5 w-3.5" aria-hidden="true" />
                               Disable
                             </Button>
+                            <Button type="button" size="small" variant="ghost" onClick={() => void updateDocumentAssignment(document, "unassign")} disabled={working !== null || selectedSpace?.status === "archived"}>
+                              <Unlink className="mr-1 h-3.5 w-3.5" aria-hidden="true" />
+                              {working === `unassign-${document.id}` ? "Removing…" : "Remove from space"}
+                            </Button>
                             <Button type="button" size="small" variant="ghost" onClick={() => void deleteDocument(document)} disabled={working !== null}>
                               <Trash2 className="mr-1 h-3.5 w-3.5" aria-hidden="true" />
                               Delete
@@ -733,6 +818,46 @@ export function KnowledgeBaseWorkspace() {
               ) : null}
             </CardContent>
           </Card>
+
+          <Card>
+            <CardHeader>
+              <div className="flex flex-wrap items-center justify-between gap-3">
+                <div>
+                  <p className="cura-eyebrow">Ingested library</p>
+                  <h2 className="text-lg font-bold">Unassigned ingested sources</h2>
+                </div>
+                <StatusBadge tone="neutral">{libraryDocuments.length} unassigned</StatusBadge>
+              </div>
+              <p className="mt-2 text-sm leading-6 text-ink-muted">These documents are stored and indexed but are excluded from patient retrieval until assigned to a published space. A document has one active space assignment at a time; assignment reuses its existing chunks, so reindex after changing space-specific chunk settings.</p>
+            </CardHeader>
+            <CardContent className="overflow-x-auto">
+              {libraryDocuments.length === 0 ? <p className="text-sm text-ink-muted">No unassigned documents. Use “Ingested document library” when uploading a source.</p> : null}
+              {libraryDocuments.length > 0 ? (
+                <table className="min-w-full text-left text-sm">
+                  <thead className="border-b border-line/20 text-xs uppercase tracking-wide text-ink-soft">
+                    <tr><th className="px-2 py-3 font-semibold">Document</th><th className="px-2 py-3 font-semibold">Status</th><th className="px-2 py-3 font-semibold">Provenance</th><th className="px-2 py-3 font-semibold">Action</th></tr>
+                  </thead>
+                  <tbody>
+                    {libraryDocuments.map((document) => (
+                      <tr key={document.id} className={cn("border-b border-line/10 align-top", selectedDocument?.id === document.id ? "bg-teal/5" : "")}>
+                        <td className="px-2 py-3"><button type="button" onClick={() => void selectDocument(document)} className="text-left focus:outline-none focus:ring-2 focus:ring-teal"><p className="font-semibold text-ink">{document.title}</p><p className="mt-1 text-xs text-ink-soft">{document.filename} · version {document.version}</p></button></td>
+                        <td className="px-2 py-3"><StatusBadge tone={statusTone(document.status)}>{document.status}</StatusBadge>{document.failure_reason ? <p className="mt-2 max-w-48 text-xs leading-5 text-[rgb(var(--danger-fg))]">{document.failure_reason}</p> : null}</td>
+                        <td className="px-2 py-3 text-xs leading-5 text-ink-muted"><p>{document.page_count ?? "—"} pages · {document.chunk_count ?? "—"} chunks</p><p>{document.parser_name ?? "Parser pending"}</p></td>
+                        <td className="px-2 py-3"><Button type="button" size="small" variant="secondary" onClick={() => void updateDocumentAssignment(document, "assign")} disabled={working !== null || document.status !== "ready" || !selectedKnowledgeBaseId || selectedSpace?.status === "archived"}><FolderPlus className="mr-1 h-3.5 w-3.5" aria-hidden="true" />{working === `assign-${document.id}` ? "Adding…" : "Add to selected space"}</Button>{document.status !== "ready" ? <p className="mt-1 text-xs text-ink-muted">Available after ingestion is Ready.</p> : null}</td>
+                      </tr>
+                    ))}
+                  </tbody>
+                </table>
+              ) : null}
+            </CardContent>
+          </Card>
+
+          {assignedElsewhereDocuments.length > 0 ? (
+            <Card>
+              <CardHeader><p className="cura-eyebrow">Assigned elsewhere</p><h2 className="text-lg font-bold">Documents in other spaces</h2><p className="mt-2 text-sm leading-6 text-ink-muted">Remove a document from its current space before assigning it here.</p></CardHeader>
+              <CardContent><ul className="space-y-2">{assignedElsewhereDocuments.map((document) => <li key={document.id} className="flex flex-wrap items-center justify-between gap-2 rounded-md bg-mist px-3 py-2 text-sm"><span><span className="font-medium text-ink">{document.title}</span><span className="ml-2 text-xs text-ink-muted">{spaces.find((space) => space.id === document.knowledge_base_id)?.name ?? "Unknown space"}</span></span><StatusBadge tone={statusTone(document.status)}>{document.status}</StatusBadge></li>)}</ul></CardContent>
+            </Card>
+          ) : null}
 
           {selectedDocument ? (
             <Card>
@@ -770,33 +895,6 @@ export function KnowledgeBaseWorkspace() {
             </Card>
           ) : null}
 
-          {results ? (
-            <Card>
-              <CardHeader>
-                <p className="cura-eyebrow">Retrieval results</p>
-                <h2 className="text-lg font-bold">Ranked chunks {results.index_version ? `for index ${results.index_version}` : ""}</h2>
-              </CardHeader>
-              <CardContent className="space-y-3">
-                {results.items.length === 0 ? <p className="text-sm text-ink-muted">No matching chunks were found.</p> : null}
-                {results.items.map((result) => (
-                  <article key={result.chunk_id} className="rounded-lg border border-line/20 p-4 text-sm">
-                    <div className="flex flex-wrap items-center justify-between gap-3">
-                      <p className="font-semibold text-ink">#{result.rank} {result.document_title}</p>
-                      <p className="text-xs text-ink-soft">
-                        Dense {result.dense_rank ?? "—"} · Lexical {result.lexical_rank ?? "—"} · Rerank {result.reranker_rank ?? "—"}
-                      </p>
-                    </div>
-                    <p className="mt-1 text-xs text-ink-soft">
-                      Version {result.document_version}
-                      {result.page_number ? ` · page ${result.page_number}` : ""}
-                      {result.section_title ? ` · ${result.section_title}` : ""}
-                    </p>
-                    <p className="mt-2 leading-6 text-ink-muted">{result.excerpt}</p>
-                  </article>
-                ))}
-              </CardContent>
-            </Card>
-          ) : null}
         </div>
       </div>
     </div>

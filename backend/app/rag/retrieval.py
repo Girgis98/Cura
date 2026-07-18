@@ -2,6 +2,7 @@ from __future__ import annotations
 
 import re
 from collections.abc import Mapping
+from dataclasses import dataclass
 from typing import Any, cast
 
 from sqlalchemy import bindparam, select, text
@@ -37,6 +38,15 @@ _LEXICAL_FILLER_WORDS = frozenset(
         "with",
     }
 )
+
+
+@dataclass(frozen=True, slots=True)
+class HybridRetrievalDiagnostics:
+    """Candidate lists at each deterministic retrieval stage."""
+
+    dense: list[RetrievedChunk]
+    lexical: list[RetrievedChunk]
+    fused: list[RetrievedChunk]
 
 
 def get_active_embedding_index(session: Session) -> EmbeddingIndex | None:
@@ -254,6 +264,31 @@ def hybrid_retrieve(
 ) -> list[RetrievedChunk]:
     """Dense + lexical retrieval, RRF, and bounded source-aware deduplication."""
 
+    return hybrid_retrieve_with_diagnostics(
+        session,
+        query,
+        query_embedding=query_embedding,
+        embedding_index_id=embedding_index_id,
+        dense_top_k=dense_top_k,
+        lexical_top_k=lexical_top_k,
+        result_limit=result_limit,
+        scope=scope,
+    ).fused
+
+
+def hybrid_retrieve_with_diagnostics(
+    session: Session,
+    query: str,
+    *,
+    query_embedding: list[float] | None,
+    embedding_index_id: str | None,
+    dense_top_k: int = 20,
+    lexical_top_k: int = 20,
+    result_limit: int = 6,
+    scope: RetrievalScope | None = None,
+) -> HybridRetrievalDiagnostics:
+    """Run hybrid retrieval while retaining each stage for operator inspection."""
+
     lexical = lexical_retrieve(session, query, top_k=lexical_top_k, scope=scope)
     dense = (
         dense_retrieve(
@@ -276,7 +311,7 @@ def hybrid_retrieve(
         )
         span.set_attributes({"cura.selected_chunk_count": len(fused)})
         span.set_outcome("success")
-        return fused
+        return HybridRetrievalDiagnostics(dense=dense, lexical=lexical, fused=fused)
 
 
 def embedding_index_is_ready(index: EmbeddingIndex) -> bool:

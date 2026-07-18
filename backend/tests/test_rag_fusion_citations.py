@@ -14,6 +14,7 @@ from app.rag.evidence import (
     soften_tentative_answer,
 )
 from app.rag.fusion import deduplicate_candidates, reciprocal_rank_fusion
+from app.rag.retrieval import hybrid_retrieve_with_diagnostics
 from app.rag.types import GroundedAnswer, RetrievedChunk
 
 
@@ -52,6 +53,31 @@ def test_rrf_rewards_chunks_supported_by_dense_and_lexical_retrieval() -> None:
     assert second.dense_rank == 2
     assert second.lexical_rank == 1
     assert fused[-1].chunk_id in {"C", "D"}
+
+
+def test_hybrid_diagnostics_preserve_dense_lexical_and_fused_candidate_lists(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    dense = [_chunk("dense-only", section="Dense"), _chunk("shared", section="Shared")]
+    lexical = [_chunk("shared", section="Shared"), _chunk("lexical-only", section="Lexical")]
+    monkeypatch.setattr("app.rag.retrieval.dense_retrieve", lambda *args, **kwargs: dense)
+    monkeypatch.setattr("app.rag.retrieval.lexical_retrieve", lambda *args, **kwargs: lexical)
+
+    diagnostics = hybrid_retrieve_with_diagnostics(
+        None,  # type: ignore[arg-type]
+        "metformin",
+        query_embedding=[1.0],
+        embedding_index_id="index-1",
+        result_limit=3,
+    )
+
+    assert [candidate.chunk_id for candidate in diagnostics.dense] == ["dense-only", "shared"]
+    assert [candidate.chunk_id for candidate in diagnostics.lexical] == ["shared", "lexical-only"]
+    assert len(diagnostics.fused) == 3
+    assert diagnostics.fused[0].chunk_id == "shared"
+    assert diagnostics.fused[0].dense_rank == 2
+    assert diagnostics.fused[0].lexical_rank == 1
+    assert all(candidate.rrf_score is not None for candidate in diagnostics.fused)
 
 
 def test_candidate_deduplication_removes_exact_near_and_section_duplicates() -> None:

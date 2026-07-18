@@ -11,7 +11,7 @@ All API routes below are rooted at `/api/v1` and require a bearer token unless n
 | Authentication | anonymous | `POST /auth/login`, `GET /auth/me` |
 | Patient conversations | patient | `GET/POST /conversations` (POST requires `knowledge_base_id`), `GET /conversations/{id}`, `GET /conversations/{id}/messages`, `POST /conversations/{id}/messages`, `POST /conversations/{id}/stop` |
 | Handoff | patient/agent/admin | `POST /conversations/{id}/handoff/request`, `GET /agent/queue`, `GET /agent/active`, and scoped agent claim/reply/note/return/close routes |
-| Staff spaces | admin/moderator | `GET/POST/PATCH /knowledge-bases`, publish/archive routes, `GET/POST /knowledge-bases/{id}/memberships`, `DELETE /knowledge-bases/{id}/memberships/{membership_id}`, `POST /documents`, document management, and `POST /retrieval/test` |
+| Staff spaces | admin/moderator | `GET/POST/PATCH /knowledge-bases`, publish/archive routes, memberships, `POST /documents` (direct-to-space or unassigned library), `POST /documents/{id}/assign`, `POST /documents/{id}/unassign`, document management, and `POST /retrieval/test` |
 | Patient KB requests | patient | `GET /knowledge-bases`, `GET /knowledge-base-requests/mine`, request detail/create/patch, attach or delete pending files, and submit |
 | Request review | admin/moderator/review agent | review queue/detail, bounded parsed pending-file preview, validate/start-review, request-changes/reject; `GET /knowledge-base-requests/review-capabilities` exposes approval/retry policy, `POST /knowledge-base-requests/{id}/retry-processing` is staff-only, while the server still enforces every policy |
 | Provider setup | administrator | catalog, connection test/discovery/CRUD, model profiles, embedding-index rebuild/activation, runtime configuration validation/activation/history/rollback |
@@ -37,6 +37,25 @@ error
 ```
 
 The client may call the stop endpoint with the streaming assistant message ID. A handoff/claim also cancels active in-process streams, but the persistent conversation state is the final ownership check.
+
+## Retrieval test diagnostics
+
+Staff can call `POST /retrieval/test` for an authorized knowledge-base space to
+inspect the same retrieval stages used by chat. The response contains the
+final ranked `items` plus stage summaries:
+
+* `dense` — pgvector semantic candidates, embedding index version, provider,
+  model, candidate count, and any skip reason.
+* `lexical` — PostgreSQL `tsvector`/full-text candidates and candidate count.
+* `fusion` — dense plus lexical input count and deduplicated RRF output count
+  (`k=60`).
+* `reranking` — optional cross-encoder output, provider/model, and a reason
+  when the configured reranker was skipped or unavailable.
+
+Each returned item includes its dense and lexical ranks/scores, RRF score, and
+reranker rank/score when present. Scores are retrieval diagnostics, not a
+confidence percentage. An empty stage is a valid result and indicates that the
+selected space or configured index produced no candidates.
 
 ## Error contract
 
