@@ -152,6 +152,8 @@ def create_pending_review_document(
 def queue_reindex(session: Session, *, document: Document, actor: User) -> IngestionJob:
     if document.status == DocumentStatus.DELETED:
         raise ValueError("Deleted documents cannot be reindexed")
+    if document.status == DocumentStatus.PENDING_REVIEW:
+        raise ValueError("Pending-review documents cannot be indexed before approval")
     job = session.scalar(select(IngestionJob).where(IngestionJob.document_id == document.id))
     if job is None:
         job = IngestionJob(document_id=document.id)

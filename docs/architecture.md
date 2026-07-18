@@ -264,3 +264,4 @@ default dependency of the core Compose stack. See
 - [Security and privacy design](security.md)
 - [Observability](observability.md)
 - [Evaluation](evaluation.md)
+- [Role-based user workflows](user-workflows.md)

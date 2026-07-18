@@ -1,6 +1,6 @@
 import { expect, test, type Page } from "@playwright/test";
 
-type TestRole = "patient" | "agent" | "admin";
+type TestRole = "patient" | "agent" | "moderator" | "review_agent" | "admin";
 
 const users: Record<TestRole, { id: string; email: string; display_name: string; role: TestRole }> = {
   patient: {
@@ -14,6 +14,18 @@ const users: Record<TestRole, { id: string; email: string; display_name: string;
     email: "agent@cura.example.com",
     display_name: "Ari Representative",
     role: "agent"
+  },
+  moderator: {
+    id: "moderator-e2e",
+    email: "moderator@cura.example.com",
+    display_name: "Morgan Moderator",
+    role: "moderator"
+  },
+  review_agent: {
+    id: "review-agent-e2e",
+    email: "review@cura.example.com",
+    display_name: "Riley Reviewer",
+    role: "review_agent"
   },
   admin: {
     id: "admin-e2e",
@@ -126,6 +138,23 @@ const publishedKnowledgeBase = {
   updated_at: "2026-01-01T00:00:00Z"
 };
 
+const underReviewRequest = {
+  id: "request-review-e2e",
+  name: "Synthetic private knowledge request",
+  description: "Synthetic request used to verify review permissions.",
+  requested_visibility: "private",
+  state: "under_review",
+  requester_id: "patient-e2e",
+  reviewer_id: null,
+  review_reason: null,
+  knowledge_base_id: null,
+  validation: {},
+  submitted_at: "2026-01-01T00:00:00Z",
+  reviewed_at: null,
+  created_at: "2026-01-01T00:00:00Z",
+  updated_at: "2026-01-01T00:00:00Z"
+};
+
 async function installApiMocks(page: Page, role: TestRole) {
   const user = users[role];
 
@@ -200,6 +229,38 @@ async function installApiMocks(page: Page, role: TestRole) {
       await route.fulfill({
         contentType: "application/json",
         body: JSON.stringify({ items: [] })
+      });
+      return;
+    }
+
+    if (pathname.endsWith("/knowledge-base-requests/review-capabilities")) {
+      await route.fulfill({
+        contentType: "application/json",
+        body: JSON.stringify({ can_approve: role !== "review_agent" })
+      });
+      return;
+    }
+
+    if (pathname.endsWith("/knowledge-base-requests/review-queue")) {
+      await route.fulfill({
+        contentType: "application/json",
+        body: JSON.stringify({
+          items: role === "review_agent" ? [underReviewRequest] : []
+        })
+      });
+      return;
+    }
+
+    if (pathname.endsWith(`/knowledge-base-requests/${underReviewRequest.id}`)) {
+      await route.fulfill({
+        contentType: "application/json",
+        body: JSON.stringify({
+          request: {
+            ...underReviewRequest,
+            documents: [],
+            events: []
+          }
+        })
       });
       return;
     }
@@ -327,6 +388,17 @@ test("patient can browse an approved knowledge base before starting a new conver
   await expect(page.getByRole("button", { name: "Start new conversation" })).toBeVisible();
 });
 
+test("patient can reach a private knowledge-space request from primary navigation", async ({ page }) => {
+  await installApiMocks(page, "patient");
+  await signIn(page, "patient");
+
+  await page.getByRole("link", { name: "Request a space", exact: true }).click();
+
+  await expect(page).toHaveURL(/\/knowledge-base-requests$/);
+  await expect(page.getByRole("heading", { name: "Request a knowledge base" })).toBeVisible();
+  await expect(page.getByRole("button", { name: "Save request draft" })).toBeVisible();
+});
+
 test("agent can sign in and render the escalation console", async ({ page }) => {
   await installApiMocks(page, "agent");
   await signIn(page, "agent");
@@ -336,6 +408,18 @@ test("agent can sign in and render the escalation console", async ({ page }) => 
   await expect(page.getByText("No conversations are awaiting claim.")).toBeVisible();
   await expect(page.getByRole("link", { name: "Agent", exact: true })).toBeVisible();
   await expect(page.getByRole("link", { name: "Chat", exact: true })).toHaveCount(0);
+});
+
+test("review agent can inspect requests without being offered a forbidden approval action", async ({ page }) => {
+  await installApiMocks(page, "review_agent");
+  await signIn(page, "review_agent");
+
+  await expect(page).toHaveURL(/\/review$/);
+  await page.getByRole("button", { name: underReviewRequest.name }).click();
+
+  await expect(page.getByText("This role can validate, request changes, or reject.")).toBeVisible();
+  await expect(page.getByRole("button", { name: "Approve and queue indexing" })).toHaveCount(0);
+  await expect(page.getByRole("button", { name: "Request changes" })).toBeVisible();
 });
 
 test("admin can sign in and render administration", async ({ page }) => {

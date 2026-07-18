@@ -191,9 +191,13 @@ def reindex_document(
     session: DbSession,
 ) -> DocumentResponse:
     document = _document_or_404(session, document_id)
-    queue_reindex(session, document=document, actor=current_user)
-    session.commit()
-    session.refresh(document)
+    try:
+        queue_reindex(session, document=document, actor=current_user)
+        session.commit()
+        session.refresh(document)
+    except ValueError as error:
+        session.rollback()
+        raise HTTPException(status_code=409, detail=str(error)) from error
     return DocumentResponse(document=_document_public(document))
 
 

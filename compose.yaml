@@ -95,6 +95,10 @@ services:
       context: ./frontend
       args:
         NEXT_PUBLIC_API_BASE_URL: ${NEXT_PUBLIC_API_BASE_URL:-http://localhost:8000/api/v1}
+        # Next.js inlines NEXT_PUBLIC_* values at build time. Keep the shell
+        # selection consistent with the deployment's .env rather than relying
+        # on a runtime environment variable that a standalone build cannot see.
+        NEXT_PUBLIC_UI_SHELL_V2: ${NEXT_PUBLIC_UI_SHELL_V2:-false}
     depends_on:
       backend:
         condition: service_healthy

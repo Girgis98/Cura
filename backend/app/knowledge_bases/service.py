@@ -243,6 +243,8 @@ def grant_membership(
 ) -> KnowledgeBaseMembership:
     if not is_staff(actor):
         raise KnowledgeBaseAccessError("Only staff can manage knowledge-base access")
+    if session.get(User, user_id) is None:
+        raise KnowledgeBaseNotFoundError("User not found")
     return _grant_membership(session, space=space, user_id=user_id, actor=actor)
 
 
@@ -545,6 +547,113 @@ def approve_request(
     return request
 
 
+def remove_request_document(
+    session: Session,
+    *,
+    request: KnowledgeBaseRequest,
+    document: Document,
+    requester: User,
+    storage: DocumentStorage,
+) -> None:
+    """Remove an unsubmitted/revision attachment without touching active corpora."""
+
+    if request.requester_id != requester.id:
+        raise KnowledgeBaseAccessError("Knowledge-base request is not available")
+    if request.state not in {
+        KnowledgeBaseRequestState.DRAFT,
+        KnowledgeBaseRequestState.CHANGES_REQUESTED,
+    }:
+        raise KnowledgeBaseRequestTransitionError(
+            "Documents may only be changed while the request is editable"
+        )
+    if (
+        document.knowledge_base_request_id != request.id
+        or document.status == DocumentStatus.DELETED
+    ):
+        raise KnowledgeBaseNotFoundError("Pending document not found")
+    if document.status != DocumentStatus.PENDING_REVIEW:
+        raise KnowledgeBaseRequestTransitionError("Only pending-review documents may be removed")
+    storage.delete(document.storage_path)
+    document.status = DocumentStatus.DELETED
+    record_audit_event(
+        session,
+        action="knowledge_base_request.document_removed",
+        resource_type="knowledge_base_request",
+        resource_id=request.id,
+        actor_id=requester.id,
+        metadata={"document_id": document.id},
+    )
+    session.flush()
+
+
+def retry_request_processing(
+    session: Session,
+    *,
+    request: KnowledgeBaseRequest,
+    actor: User,
+) -> KnowledgeBaseRequest:
+    """Requeue failed approved attachments without creating another space.
+
+    A retry remains staff-controlled. It is intentionally unavailable for a
+    missing space or an altered/deleted attachment because those conditions
+    require a human investigation rather than silent provenance changes.
+    """
+
+    if not is_staff(actor):
+        raise KnowledgeBaseAccessError("Only staff can retry request processing")
+    if request.state != KnowledgeBaseRequestState.PROCESSING_FAILED:
+        raise KnowledgeBaseRequestTransitionError("Only failed processing requests can be retried")
+    if not request.knowledge_base_id:
+        raise KnowledgeBaseRequestTransitionError("The failed request has no space to retry")
+    space = session.get(KnowledgeBase, request.knowledge_base_id)
+    if space is None:
+        raise KnowledgeBaseRequestTransitionError("The failed request space is no longer available")
+    documents = _request_documents(session, request=request)
+    failed_documents = [
+        document for document in documents if document.status == DocumentStatus.FAILED
+    ]
+    if not failed_documents:
+        raise KnowledgeBaseRequestTransitionError("No failed documents are available to retry")
+    if any(
+        document.status in {DocumentStatus.DELETED, DocumentStatus.DISABLED}
+        for document in documents
+    ):
+        raise KnowledgeBaseRequestTransitionError(
+            "Disabled or deleted documents require a new reviewed submission"
+        )
+
+    space.status = KnowledgeBaseStatus.PROCESSING
+    space.archived_at = None
+    for document in failed_documents:
+        document.status = DocumentStatus.QUEUED
+        document.failure_code = None
+        document.failure_detail = None
+        job = session.scalar(select(IngestionJob).where(IngestionJob.document_id == document.id))
+        if job is None:
+            job = IngestionJob(document_id=document.id)
+            session.add(job)
+        job.status = IngestionJobStatus.QUEUED
+        job.leased_until = None
+        job.last_error_code = None
+        job.last_error_detail = None
+    _transition_request(
+        session,
+        request=request,
+        new_state=KnowledgeBaseRequestState.PROCESSING,
+        actor=actor,
+        reason="processing_retry_requested",
+    )
+    record_audit_event(
+        session,
+        action="knowledge_base_request.processing_retry_requested",
+        resource_type="knowledge_base_request",
+        resource_id=request.id,
+        actor_id=actor.id,
+        metadata={"retried_document_count": len(failed_documents)},
+    )
+    return request
+
+
 def finalize_request_processing(session: Session, *, request_id: str) -> None:
     """Publish an approved private space only once every approved document succeeds."""
 
@@ -663,7 +772,10 @@ def _request_documents(session: Session, *, request: KnowledgeBaseRequest) -> li
     return list(
         session.scalars(
             select(Document)
-            .where(Document.knowledge_base_request_id == request.id)
+            .where(
+                Document.knowledge_base_request_id == request.id,
+                Document.status != DocumentStatus.DELETED,
+            )
             .order_by(Document.created_at, Document.id)
         )
     )

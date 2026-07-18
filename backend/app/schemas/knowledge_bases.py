@@ -127,6 +127,15 @@ class KnowledgeBaseRequestCreate(BaseModel):
     def normalize_text(cls, value: str) -> str:
         return " ".join(value.split())
 
+    @field_validator("requested_visibility")
+    @classmethod
+    def personal_requests_cannot_be_public(
+        cls, value: KnowledgeBaseVisibility
+    ) -> KnowledgeBaseVisibility:
+        if value == KnowledgeBaseVisibility.PUBLIC:
+            raise ValueError("Personal knowledge-base requests must be private or restricted")
+        return value
+
 
 class KnowledgeBaseRequestPatch(BaseModel):
     name: Annotated[str | None, Field(min_length=1, max_length=200)] = None
@@ -138,6 +147,15 @@ class KnowledgeBaseRequestPatch(BaseModel):
     @classmethod
     def normalize_optional_text(cls, value: str | None) -> str | None:
         return " ".join(value.split()) if value is not None else None
+
+    @field_validator("requested_visibility")
+    @classmethod
+    def personal_request_patch_cannot_be_public(
+        cls, value: KnowledgeBaseVisibility | None
+    ) -> KnowledgeBaseVisibility | None:
+        if value == KnowledgeBaseVisibility.PUBLIC:
+            raise ValueError("Personal knowledge-base requests must be private or restricted")
+        return value
 
 
 class KnowledgeBaseRequestAction(BaseModel):
@@ -186,3 +204,10 @@ class KnowledgeBaseRequestResponse(BaseModel):
 
 class KnowledgeBaseRequestListResponse(BaseModel):
     items: list[KnowledgeBaseRequestPublic]
+
+
+class KnowledgeBaseReviewCapabilities(BaseModel):
+    """Review actions the authenticated principal may perform in this deployment."""
+
+    can_approve: bool
+    can_retry_processing: bool

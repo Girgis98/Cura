@@ -384,6 +384,10 @@ export interface KnowledgeBaseRequestListResponse {
   items: KnowledgeBaseRequest[];
 }
 
+export interface KnowledgeBaseReviewCapabilities {
+  can_approve: boolean;
+}
+
 export type DeploymentMode = "local" | "cloud" | "hybrid";
 export type SensitiveDataPolicy =
   | "approved"

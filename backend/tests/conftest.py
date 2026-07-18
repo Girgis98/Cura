@@ -6,6 +6,7 @@ import pytest
 from app.api.v1 import health
 from app.db.session import get_db
 from app.main import app
+from app.models.domain import AuditEvent
 from app.models.user import User
 from fastapi.testclient import TestClient
 from sqlalchemy import create_engine
@@ -26,9 +27,11 @@ def session_factory(
     # include PostgreSQL-only pgvector and full-text types and are exercised by
     # PostgreSQL integration tests instead.
     User.__table__.create(engine)
+    AuditEvent.__table__.create(engine)
     factory = sessionmaker(bind=engine, autoflush=False, autocommit=False, expire_on_commit=False)
     monkeypatch.setattr(health, "SessionLocal", factory)
     yield factory
+    AuditEvent.__table__.drop(engine)
     User.__table__.drop(engine)
     engine.dispose()
 

@@ -21,6 +21,9 @@ EXPECTED_OPERATIONS: dict[str, frozenset[str]] = {
     "/health/ready": frozenset({"get"}),
     "/api/v1/auth/login": frozenset({"post"}),
     "/api/v1/auth/me": frozenset({"get"}),
+    "/api/v1/users": frozenset({"get"}),
+    "/api/v1/users/{user_id}": frozenset({"patch"}),
+    "/api/v1/audit-events": frozenset({"get"}),
     "/api/v1/agent/status": frozenset({"get"}),
     "/api/v1/admin/status": frozenset({"get"}),
     "/api/v1/conversations": frozenset({"get", "post"}),
@@ -43,8 +46,10 @@ EXPECTED_OPERATIONS: dict[str, frozenset[str]] = {
     "/api/v1/knowledge-base-requests": frozenset({"post"}),
     "/api/v1/knowledge-base-requests/mine": frozenset({"get"}),
     "/api/v1/knowledge-base-requests/review-queue": frozenset({"get"}),
+    "/api/v1/knowledge-base-requests/review-capabilities": frozenset({"get"}),
     "/api/v1/knowledge-base-requests/{request_id}": frozenset({"get", "patch"}),
     "/api/v1/knowledge-base-requests/{request_id}/documents": frozenset({"post"}),
+    "/api/v1/knowledge-base-requests/{request_id}/documents/{document_id}": frozenset({"delete"}),
     "/api/v1/knowledge-base-requests/{request_id}/documents/{document_id}/preview": frozenset(
         {"get"}
     ),
@@ -53,6 +58,7 @@ EXPECTED_OPERATIONS: dict[str, frozenset[str]] = {
     "/api/v1/knowledge-base-requests/{request_id}/review/request-changes": frozenset({"post"}),
     "/api/v1/knowledge-base-requests/{request_id}/review/reject": frozenset({"post"}),
     "/api/v1/knowledge-base-requests/{request_id}/review/approve": frozenset({"post"}),
+    "/api/v1/knowledge-base-requests/{request_id}/retry-processing": frozenset({"post"}),
     "/api/v1/documents": frozenset({"get", "post"}),
     "/api/v1/documents/{document_id}": frozenset({"get", "delete"}),
     "/api/v1/documents/{document_id}/preview": frozenset({"get"}),
@@ -103,6 +109,7 @@ def _concrete_path(path: str) -> str:
         "{connection_id}": "connection-contract-test",
         "{model_id}": "model-contract-test",
         "{profile_id}": "profile-contract-test",
+        "{user_id}": "user-contract-test",
         "{version}": "1",
     }
     for placeholder, value in replacements.items():

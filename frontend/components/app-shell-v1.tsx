@@ -7,6 +7,7 @@ import {
   Activity,
   BookOpen,
   ClipboardCheck,
+  FilePlus2,
   LayoutDashboard,
   Menu,
   MessageSquare,
@@ -31,6 +32,12 @@ const navigation: Array<{
   icon: typeof MessageSquare;
 }> = [
   { href: "/chat", label: "Chat", roles: ["patient"], icon: MessageSquare },
+  {
+    href: "/knowledge-base-requests",
+    label: "Request a space",
+    roles: ["patient"],
+    icon: FilePlus2
+  },
   { href: "/agent", label: "Agent", roles: ["agent", "admin"], icon: Users },
   { href: "/admin", label: "Admin", roles: ["admin"], icon: LayoutDashboard },
   { href: "/knowledge-bases", label: "Knowledge bases", roles: ["patient"], icon: BookOpen },

@@ -34,7 +34,9 @@ from app.knowledge_bases.service import (
     is_staff,
     publish_space,
     reject_request,
+    remove_request_document,
     request_changes,
+    retry_request_processing,
     submit_request,
     update_request,
     update_space,
@@ -62,6 +64,7 @@ from app.schemas.knowledge_bases import (
     KnowledgeBaseRequestPublic,
     KnowledgeBaseRequestResponse,
     KnowledgeBaseResponse,
+    KnowledgeBaseReviewCapabilities,
     PendingRequestDocumentPreview,
     PendingRequestDocumentPublic,
 )
@@ -329,6 +332,22 @@ def review_queue(
     )
 
 
+@router.get(
+    "/knowledge-base-requests/review-capabilities",
+    response_model=KnowledgeBaseReviewCapabilities,
+)
+def review_capabilities(current_user: ReviewerOnly) -> KnowledgeBaseReviewCapabilities:
+    """Expose the policy-gated approval capability without trusting UI role checks."""
+
+    settings = get_settings()
+    return KnowledgeBaseReviewCapabilities(
+        can_approve=(
+            current_user.role != UserRole.REVIEW_AGENT or settings.review_agent_can_approve
+        ),
+        can_retry_processing=is_staff(current_user),
+    )
+
+
 @router.post(
     "/knowledge-base-requests",
     response_model=KnowledgeBaseRequestResponse,
@@ -487,6 +506,38 @@ async def upload_request_document(
     return KnowledgeBaseRequestResponse(request=_request_detail(session, request))
 
 
+@router.delete(
+    "/knowledge-base-requests/{request_id}/documents/{document_id}",
+    response_model=KnowledgeBaseRequestResponse,
+)
+def remove_uploaded_request_document(
+    request_id: str,
+    document_id: str,
+    current_user: CurrentUser,
+    session: DbSession,
+) -> KnowledgeBaseRequestResponse:
+    """Let a requester replace an attachment while a submission is editable."""
+
+    try:
+        request = get_request_for_requester(session, request_id=request_id, requester=current_user)
+        document = session.get(Document, document_id)
+        if document is None:
+            raise KnowledgeBaseNotFoundError("Pending document not found")
+        remove_request_document(
+            session,
+            request=request,
+            document=document,
+            requester=current_user,
+            storage=DocumentStorage(get_settings().document_storage_path),
+        )
+        session.commit()
+        session.refresh(request)
+    except Exception as error:
+        session.rollback()
+        _raise_workflow_error(error)
+    return KnowledgeBaseRequestResponse(request=_request_detail(session, request))
+
+
 @router.post(
     "/knowledge-base-requests/{request_id}/submit", response_model=KnowledgeBaseRequestResponse
 )
@@ -586,6 +637,26 @@ def approve_knowledge_base_request(
             reviewer=current_user,
             allow_review_agent_approval=get_settings().review_agent_can_approve,
         )
+        session.commit()
+        session.refresh(request)
+    except Exception as error:
+        session.rollback()
+        _raise_workflow_error(error)
+    return KnowledgeBaseRequestResponse(request=_request_detail(session, request))
+
+
+@router.post(
+    "/knowledge-base-requests/{request_id}/retry-processing",
+    response_model=KnowledgeBaseRequestResponse,
+)
+def retry_knowledge_base_request_processing(
+    request_id: str,
+    current_user: StaffOnly,
+    session: DbSession,
+) -> KnowledgeBaseRequestResponse:
+    try:
+        request = get_request_for_reviewer(session, request_id=request_id, reviewer=current_user)
+        retry_request_processing(session, request=request, actor=current_user)
         session.commit()
         session.refresh(request)
     except Exception as error:

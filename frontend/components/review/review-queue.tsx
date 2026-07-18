@@ -15,6 +15,7 @@ import type {
   KnowledgeBaseRequestDetail,
   KnowledgeBaseRequestListResponse,
   KnowledgeBaseRequestResponse,
+  KnowledgeBaseReviewCapabilities,
   PendingRequestDocument,
   PendingRequestDocumentPreview
 } from "@/lib/types";
@@ -50,6 +51,7 @@ export function ReviewQueue() {
   const [requests, setRequests] = useState<KnowledgeBaseRequest[]>([]);
   const [selected, setSelected] = useState<KnowledgeBaseRequestDetail | null>(null);
   const [preview, setPreview] = useState<PendingRequestDocumentPreview | null>(null);
+  const [canApprove, setCanApprove] = useState(false);
   const [reason, setReason] = useState("");
   const [working, setWorking] = useState<string | null>(null);
   const [error, setError] = useState<string | null>(null);
@@ -61,11 +63,23 @@ export function ReviewQueue() {
     setRequests(response.items);
   }, [accessToken]);
 
+  const loadCapabilities = useCallback(async () => {
+    if (!accessToken) return;
+    const response = await apiRequest<KnowledgeBaseReviewCapabilities>(
+      "/knowledge-base-requests/review-capabilities",
+      { accessToken }
+    );
+    setCanApprove(response.can_approve);
+  }, [accessToken]);
+
   useEffect(() => {
     void loadQueue().catch((requestError: unknown) => {
       setError(isApiError(requestError) ? requestError.message : "Unable to load the review queue.");
     });
-  }, [loadQueue]);
+    void loadCapabilities().catch((requestError: unknown) => {
+      setError(isApiError(requestError) ? requestError.message : "Unable to load review permissions.");
+    });
+  }, [loadCapabilities, loadQueue]);
 
   async function openRequest(request: KnowledgeBaseRequest) {
     if (!accessToken) return;
@@ -230,7 +244,13 @@ export function ReviewQueue() {
               </section>
               {selected.state === "submitted" ? <Button onClick={() => void startReview()} disabled={working !== null}><FileSearch className="mr-2 h-4 w-4" aria-hidden="true" />{working === "start" ? "Checking files…" : "Start review and validate files"}</Button> : null}
               {selected.state === "under_review" ? <>
-                <Button onClick={() => void decide("approve")} disabled={working !== null}><Check className="mr-2 h-4 w-4" aria-hidden="true" />{working === "approve" ? "Approving…" : "Approve and queue indexing"}</Button>
+                {canApprove ? (
+                  <Button onClick={() => void decide("approve")} disabled={working !== null}><Check className="mr-2 h-4 w-4" aria-hidden="true" />{working === "approve" ? "Approving…" : "Approve and queue indexing"}</Button>
+                ) : (
+                  <p className="rounded-lg border border-line/20 bg-mist px-3 py-2 text-sm text-ink-muted">
+                    This role can validate, request changes, or reject. Approval requires an administrator or moderator under the current governance policy.
+                  </p>
+                )}
                 <form className="space-y-3 rounded-lg border border-line/20 p-4" onSubmit={(event) => void decide("request-changes", event)}><label className="block text-sm font-semibold">Feedback or rejection reason</label><Textarea value={reason} onChange={(event) => setReason(event.target.value)} required maxLength={2000} /><div className="flex gap-2"><Button type="submit" variant="secondary" disabled={working !== null || !reason.trim()}>Request changes</Button><Button type="button" variant="ghost" onClick={() => void decide("reject")} disabled={working !== null || !reason.trim()}><X className="mr-1 h-3.5 w-3.5" aria-hidden="true" />Reject</Button></div></form>
               </> : null}
               <section><h3 className="text-sm font-semibold">Review history</h3><ol className="mt-2 space-y-2">{selected.events.map((item) => <li key={item.id} className="text-xs text-ink-muted"><span className="font-medium">{item.actor_type}</span> → {item.new_state.replaceAll("_", " ")} · {formatDateTime(item.created_at)}{item.reason ? ` · ${item.reason}` : ""}</li>)}</ol></section>

@@ -4,6 +4,13 @@ const configuredApiBaseUrl =
   process.env.NEXT_PUBLIC_API_BASE_URL ?? "http://localhost:8000/api/v1";
 const apiBaseUrl = configuredApiBaseUrl.replace(/\/$/, "");
 
+/**
+ * Browser-only signal consumed by AuthProvider. Keeping this at the API
+ * boundary means an expired token is cleared regardless of which workspace
+ * made the request, rather than only when chat happens to call /auth/me.
+ */
+export const AUTH_SESSION_INVALID_EVENT = "cura.auth.invalid";
+
 export type ApiErrorCode =
   | "BAD_REQUEST"
   | "UNAUTHORIZED"
@@ -159,6 +166,9 @@ export async function apiFetch(
     });
 
     if (!response.ok) {
+      if (response.status === 401 && typeof window !== "undefined") {
+        window.dispatchEvent(new Event(AUTH_SESSION_INVALID_EVENT));
+      }
       throw await responseError(response);
     }
     return response;

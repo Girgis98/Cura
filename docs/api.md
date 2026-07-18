@@ -13,7 +13,7 @@ All API routes below are rooted at `/api/v1` and require a bearer token unless n
 | Handoff | patient/agent/admin | `POST /conversations/{id}/handoff/request`, `GET /agent/queue`, agent claim/reply/note/return/close routes |
 | Staff spaces | admin/moderator | `GET/POST/PATCH /knowledge-bases`, publish/archive/membership routes, `POST /documents`, document management, and `POST /retrieval/test` |
 | Patient KB requests | patient | `GET /knowledge-bases`, `GET /knowledge-base-requests/mine`, create/patch request, attach pending files, and submit |
-| Request review | admin/moderator/review agent | review queue/detail, bounded parsed pending-file preview, validate/start-review, request-changes/reject; approve is policy-gated for review agents |
+| Request review | admin/moderator/review agent | review queue/detail, bounded parsed pending-file preview, validate/start-review, request-changes/reject; `GET /knowledge-base-requests/review-capabilities` exposes whether approval is available, while the server still enforces the policy on approve |
 | Provider setup | administrator | catalog, connection test/discovery/CRUD, model profiles, embedding-index rebuild/activation, runtime configuration validation/activation/history/rollback |
 | Operations | anonymous | `GET /health/live`, `GET /health/ready`, `GET /metrics` |
 

@@ -25,6 +25,7 @@ const users: Record<TestRole, { id: string; email: string; display_name: string;
 
 async function installApiMocks(page: Page, role: TestRole) {
   const user = users[role];
+  let invalidateStoredSession = false;
 
   await page.route("**/api/v1/**", async (route) => {
     const request = route.request();
@@ -58,6 +59,14 @@ async function installApiMocks(page: Page, role: TestRole) {
     }
 
     if (pathname.endsWith("/auth/me")) {
+      if (invalidateStoredSession) {
+        await route.fulfill({
+          status: 401,
+          contentType: "application/json",
+          body: JSON.stringify({ detail: "Token is no longer valid" })
+        });
+        return;
+      }
       await route.fulfill({
         contentType: "application/json",
         body: JSON.stringify({
@@ -131,6 +140,12 @@ async function installApiMocks(page: Page, role: TestRole) {
       body: JSON.stringify({ detail: "Unexpected API request in shell-v2 test" })
     });
   });
+
+  return {
+    invalidateStoredSession: () => {
+      invalidateStoredSession = true;
+    }
+  };
 }
 
 async function signIn(page: Page, role: TestRole) {
@@ -150,6 +165,30 @@ test("shell v2 patient lands on home with goal-oriented nav", async ({ page }) =
   await expect(page.getByRole("link", { name: "Ask Cura" }).first()).toBeVisible();
   await expect(page.getByRole("link", { name: "Knowledge spaces" }).first()).toBeVisible();
   await expect(page.getByRole("link", { name: "Home" }).first()).toBeVisible();
+});
+
+test("shell v2 restores a valid tab session after refresh", async ({ page }) => {
+  await installApiMocks(page, "patient");
+  await signIn(page, "patient");
+  await expect(page).toHaveURL(/\/home$/);
+
+  await page.reload();
+
+  await expect(page).toHaveURL(/\/home$/);
+  await expect(page.getByRole("heading", { name: /Hello/ })).toBeVisible();
+  await expect(page.getByRole("link", { name: "Ask Cura" }).first()).toBeVisible();
+});
+
+test("shell v2 clears a restored session after the API rejects its token", async ({ page }) => {
+  const api = await installApiMocks(page, "patient");
+  await signIn(page, "patient");
+  await expect(page).toHaveURL(/\/home$/);
+  api.invalidateStoredSession();
+
+  await page.reload();
+
+  await expect(page.getByRole("heading", { name: "Sign in to view this workspace" })).toBeVisible();
+  await expect(page.getByRole("link", { name: "Ask Cura" })).toHaveCount(0);
 });
 
 test("shell v2 patient can open Ask Cura from home", async ({ page }) => {

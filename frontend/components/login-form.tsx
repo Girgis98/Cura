@@ -40,7 +40,7 @@ export function LoginForm() {
     setError(null);
     try {
       const result = await login(email, password);
-      signIn(result.access_token, result.user);
+      signIn(result.access_token, result.user, result.expires_in);
       router.replace(destinationForRole(result.user.role));
     } catch {
       setError("Unable to sign in with those credentials.");
@@ -55,7 +55,8 @@ export function LoginForm() {
         <p className="font-display text-3xl font-semibold tracking-tight text-ink">Cura</p>
         <h1 className="text-lg font-semibold text-ink">Sign in to the synthetic demo</h1>
         <p className="text-sm text-ink-muted">
-          Demo credentials are pre-filled. The token stays in memory and clears on reload.
+          Demo credentials are pre-filled. Your signed-in session stays in this browser tab until
+          it expires or you sign out.
         </p>
       </CardHeader>
       <CardContent>
