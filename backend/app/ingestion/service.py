@@ -7,7 +7,12 @@ from sqlalchemy.orm import Session
 
 from app.audit.service import record_audit_event
 from app.ingestion.storage import DocumentStorage, ValidatedUpload
-from app.models.domain import Document, IngestionJob, KnowledgeBase
+from app.models.domain import (
+    Document,
+    DocumentKnowledgeBaseAssignment,
+    IngestionJob,
+    KnowledgeBase,
+)
 from app.models.enums import DocumentStatus, IngestionJobStatus, KnowledgeBaseStatus
 from app.models.user import User
 
@@ -36,16 +41,8 @@ def create_queued_document(
     duplicate_filters = [
         Document.checksum == upload.checksum,
         Document.status != DocumentStatus.DELETED,
+        Document.knowledge_base_request_id.is_(None),
     ]
-    if knowledge_base_id is None:
-        # Pending request attachments are isolated records, not library
-        # uploads, and must not block a staff member from ingesting the same
-        # source into the reusable library.
-        duplicate_filters.extend(
-            [Document.knowledge_base_id.is_(None), Document.knowledge_base_request_id.is_(None)]
-        )
-    else:
-        duplicate_filters.append(Document.knowledge_base_id == knowledge_base_id)
     duplicate = session.scalar(select(Document).where(*duplicate_filters))
     if duplicate is not None:
         raise DuplicateDocumentError("An identical active document already exists")
@@ -64,6 +61,14 @@ def create_queued_document(
     )
     session.add(document)
     session.flush()
+    if knowledge_base_id is not None:
+        session.add(
+            DocumentKnowledgeBaseAssignment(
+                document_id=document.id,
+                knowledge_base_id=knowledge_base_id,
+                created_by=created_by.id,
+            )
+        )
     try:
         document.storage_path = storage.write(
             document_id=document.id,
@@ -99,24 +104,29 @@ def assign_document_to_space(
     space: KnowledgeBase,
     actor: User,
 ) -> Document:
-    """Attach a ready library document to one published or draft space.
-
-    A document has one active space assignment in the current schema. This
-    keeps retrieval scope unambiguous while allowing staff to reuse an
-    ingested source by unassigning it before assigning it elsewhere.
-    """
+    """Attach a ready reusable document to one additional space."""
 
     if space.status == KnowledgeBaseStatus.ARCHIVED:
         raise DocumentAssignmentError("Archived knowledge bases cannot accept documents")
     if document.status != DocumentStatus.READY:
         raise DocumentAssignmentError("Only ready documents can be assigned to a space")
-    if document.knowledge_base_id == space.id:
+    assignment = session.get(
+        DocumentKnowledgeBaseAssignment,
+        (document.id, space.id),
+    )
+    if assignment is not None:
         return document
-    if document.knowledge_base_id is not None:
-        raise DocumentAssignmentError(
-            "Document is already assigned to another space; remove that assignment first"
+    session.add(
+        DocumentKnowledgeBaseAssignment(
+            document_id=document.id,
+            knowledge_base_id=space.id,
+            created_by=actor.id,
         )
-    document.knowledge_base_id = space.id
+    )
+    if document.knowledge_base_id is None:
+        # Compatibility for older callers that still inspect the former
+        # scalar field. The association table is authoritative.
+        document.knowledge_base_id = space.id
     record_audit_event(
         session,
         action="document.assigned_to_knowledge_base",
@@ -129,6 +139,16 @@ def assign_document_to_space(
     return document
 
 
+def _assignment_ids(session: Session, *, document_id: str) -> list[str]:
+    return list(
+        session.scalars(
+            select(DocumentKnowledgeBaseAssignment.knowledge_base_id)
+            .where(DocumentKnowledgeBaseAssignment.document_id == document_id)
+            .order_by(DocumentKnowledgeBaseAssignment.knowledge_base_id)
+        )
+    )
+
+
 def unassign_document_from_space(
     session: Session,
     *,
@@ -138,9 +158,20 @@ def unassign_document_from_space(
 ) -> Document:
     """Remove a document from a space while retaining its ingested chunks."""
 
-    if document.knowledge_base_id != space.id:
+    assignment = session.get(
+        DocumentKnowledgeBaseAssignment,
+        (document.id, space.id),
+    )
+    if assignment is None and document.knowledge_base_id != space.id:
         raise DocumentAssignmentError("Document is not assigned to this space")
-    document.knowledge_base_id = None
+    if assignment is not None:
+        session.delete(assignment)
+        # Tests and a few administrative callers use sessions with autoflush
+        # disabled. Flush before reading the remaining memberships so the
+        # compatibility scalar reflects the association table immediately.
+        session.flush()
+    remaining_ids = _assignment_ids(session, document_id=document.id)
+    document.knowledge_base_id = remaining_ids[0] if remaining_ids else None
     record_audit_event(
         session,
         action="document.unassigned_from_knowledge_base",

@@ -8,7 +8,9 @@ from pydantic import BaseModel, Field, field_validator
 
 class DocumentPublic(BaseModel):
     id: str
+    # Deprecated scalar retained for older clients; use knowledge_base_ids.
     knowledge_base_id: str | None = None
+    knowledge_base_ids: list[str] = Field(default_factory=list)
     title: str
     filename: str
     version: int

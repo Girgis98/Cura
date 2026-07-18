@@ -8,7 +8,12 @@ from app.ingestion.service import (
     assign_document_to_space,
     unassign_document_from_space,
 )
-from app.models.domain import AuditEvent, Document, KnowledgeBase
+from app.models.domain import (
+    AuditEvent,
+    Document,
+    DocumentKnowledgeBaseAssignment,
+    KnowledgeBase,
+)
 from app.models.enums import DocumentStatus, KnowledgeBaseStatus, KnowledgeBaseVisibility
 from app.models.user import User, UserRole
 from sqlalchemy import create_engine, select
@@ -27,6 +32,7 @@ def assignment_session() -> Generator[Session, None, None]:
         User.__table__,
         KnowledgeBase.__table__,
         Document.__table__,
+        DocumentKnowledgeBaseAssignment.__table__,
         AuditEvent.__table__,
     ):
         table.create(engine)
@@ -37,6 +43,7 @@ def assignment_session() -> Generator[Session, None, None]:
         session.close()
         for table in (
             AuditEvent.__table__,
+            DocumentKnowledgeBaseAssignment.__table__,
             Document.__table__,
             KnowledgeBase.__table__,
             User.__table__,
@@ -110,7 +117,9 @@ def test_only_ready_documents_can_be_assigned(
         assign_document_to_space(assignment_session, document=document, space=space, actor=actor)
 
 
-def test_document_must_be_unassigned_before_reuse(assignment_session: Session) -> None:
+def test_document_can_belong_to_multiple_spaces_and_be_removed_independently(
+    assignment_session: Session,
+) -> None:
     actor, space, document = _fixture(assignment_session)
     other_space = KnowledgeBase(
         name="Other space",
@@ -122,8 +131,23 @@ def test_document_must_be_unassigned_before_reuse(assignment_session: Session) -
     assignment_session.add(other_space)
     assignment_session.flush()
     assign_document_to_space(assignment_session, document=document, space=space, actor=actor)
+    assign_document_to_space(assignment_session, document=document, space=other_space, actor=actor)
 
-    with pytest.raises(DocumentAssignmentError, match="already assigned"):
-        assign_document_to_space(
-            assignment_session, document=document, space=other_space, actor=actor
+    memberships = assignment_session.scalars(
+        select(DocumentKnowledgeBaseAssignment).where(
+            DocumentKnowledgeBaseAssignment.document_id == document.id
         )
+    ).all()
+    assert {membership.knowledge_base_id for membership in memberships} == {
+        space.id,
+        other_space.id,
+    }
+
+    unassign_document_from_space(assignment_session, document=document, space=space, actor=actor)
+    assert document.knowledge_base_id == other_space.id
+    assert assignment_session.get(DocumentKnowledgeBaseAssignment, (document.id, space.id)) is None
+
+    unassign_document_from_space(
+        assignment_session, document=document, space=other_space, actor=actor
+    )
+    assert document.knowledge_base_id is None

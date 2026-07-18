@@ -16,6 +16,7 @@ from app.knowledge_bases.settings import ingestion_settings as ingestion_setting
 from app.knowledge_bases.settings import retrieval_settings as retrieval_settings
 from app.models.domain import (
     Document,
+    DocumentKnowledgeBaseAssignment,
     IngestionJob,
     KnowledgeBase,
     KnowledgeBaseMembership,
@@ -198,8 +199,13 @@ def publish_space(session: Session, *, space: KnowledgeBase, actor: User) -> Kno
         )
     documents = list(
         session.scalars(
-            select(Document).where(
-                Document.knowledge_base_id == space.id,
+            select(Document)
+            .join(
+                DocumentKnowledgeBaseAssignment,
+                DocumentKnowledgeBaseAssignment.document_id == Document.id,
+            )
+            .where(
+                DocumentKnowledgeBaseAssignment.knowledge_base_id == space.id,
                 Document.status != DocumentStatus.DELETED,
             )
         )
@@ -544,6 +550,13 @@ def approve_request(
     _grant_membership(session, space=space, user_id=request.requester_id, actor=reviewer)
     for document in documents:
         document.knowledge_base_id = space.id
+        session.add(
+            DocumentKnowledgeBaseAssignment(
+                document_id=document.id,
+                knowledge_base_id=space.id,
+                created_by=reviewer.id,
+            )
+        )
         document.status = DocumentStatus.QUEUED
         document.failure_code = None
         document.failure_detail = None

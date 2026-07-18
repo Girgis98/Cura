@@ -2,6 +2,12 @@
 
 The development server exposes live OpenAPI at `/openapi.json` and interactive documentation at `/docs`. Those generated documents are authoritative for request/response schemas; this guide describes the stable route groups and expected transport behavior.
 
+Document responses include `knowledge_base_ids`, the complete list of space
+memberships. The older singular `knowledge_base_id` field is retained as a
+compatibility projection only. Uploading creates a reusable library source;
+`assign` and `unassign` add or remove one space membership without moving,
+duplicating, or deleting the source.
+
 All API routes below are rooted at `/api/v1` and require a bearer token unless noted otherwise. The API returns a safe `X-Request-ID` and `X-Trace-ID` correlation pair on normal responses.
 
 ## Route groups
@@ -11,7 +17,7 @@ All API routes below are rooted at `/api/v1` and require a bearer token unless n
 | Authentication | anonymous | `POST /auth/login`, `GET /auth/me` |
 | Patient conversations | patient | `GET/POST /conversations` (POST requires `knowledge_base_id`), `GET /conversations/{id}`, `GET /conversations/{id}/messages`, `POST /conversations/{id}/messages`, `POST /conversations/{id}/stop` |
 | Handoff | patient/agent/admin | `POST /conversations/{id}/handoff/request`, `GET /agent/queue`, `GET /agent/active`, and scoped agent claim/reply/note/return/close routes |
-| Staff spaces | admin/moderator | `GET/POST/PATCH /knowledge-bases`, publish/archive routes, memberships, `POST /documents` (direct-to-space or unassigned library), `POST /documents/{id}/assign`, `POST /documents/{id}/unassign`, document management, and `POST /retrieval/test` |
+| Staff spaces | admin/moderator | `GET/POST/PATCH /knowledge-bases`, publish/archive routes, memberships, `POST /documents` (shared ingested document library), `POST /documents/{id}/assign`, `POST /documents/{id}/unassign`, document management, and `POST /retrieval/test` |
 | Patient KB requests | patient | `GET /knowledge-bases`, `GET /knowledge-base-requests/mine`, request detail/create/patch, attach or delete pending files, and submit |
 | Request review | admin/moderator/review agent | review queue/detail, bounded parsed pending-file preview, validate/start-review, request-changes/reject; `GET /knowledge-base-requests/review-capabilities` exposes approval/retry policy, `POST /knowledge-base-requests/{id}/retry-processing` is staff-only, while the server still enforces every policy |
 | Provider setup | administrator | catalog, connection test/discovery/CRUD, model profiles (including optional reranker enable/disable), embedding-index rebuild/activation, runtime configuration validation/activation/history/rollback |

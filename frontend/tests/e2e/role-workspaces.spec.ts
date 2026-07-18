@@ -153,6 +153,7 @@ const publishedKnowledgeBase = {
 const libraryDocument = {
   id: "library-document-e2e",
   knowledge_base_id: null,
+  knowledge_base_ids: [],
   title: "Library medication guide",
   filename: "medication-guide.md",
   version: 1,
@@ -172,6 +173,7 @@ const assignedDocument = {
   ...libraryDocument,
   id: "assigned-document-e2e",
   knowledge_base_id: publishedKnowledgeBase.id,
+  knowledge_base_ids: [publishedKnowledgeBase.id],
   title: "Assigned patient guide"
 };
 
@@ -408,10 +410,19 @@ async function installApiMocks(page: Page, role: TestRole, options: ApiMockOptio
     const assignmentMatch = pathname.match(/\/documents\/([^/]+)\/(assign|unassign)$/);
     if (assignmentMatch && request.method() === "POST") {
       const documentId = assignmentMatch[1];
-      const document = documents.find((item) => (item as { id?: string }).id === documentId) as { id: string; knowledge_base_id: string | null } | undefined;
+      const document = documents.find((item) => (item as { id?: string }).id === documentId) as
+        | { id: string; knowledge_base_id: string | null; knowledge_base_ids?: string[] }
+        | undefined;
       if (document) {
         const payload = request.postDataJSON() as { knowledge_base_id: string };
-        document.knowledge_base_id = assignmentMatch[2] === "assign" ? payload.knowledge_base_id : null;
+        const memberships = new Set(document.knowledge_base_ids ?? []);
+        if (assignmentMatch[2] === "assign") {
+          memberships.add(payload.knowledge_base_id);
+        } else {
+          memberships.delete(payload.knowledge_base_id);
+        }
+        document.knowledge_base_ids = [...memberships];
+        document.knowledge_base_id = document.knowledge_base_ids[0] ?? null;
       }
       await route.fulfill({
         contentType: "application/json",
@@ -859,24 +870,23 @@ test("admin can sign in and render administration", async ({ page }) => {
   await expect(page.getByRole("link", { name: "Chat", exact: true })).toHaveCount(0);
 });
 
-test("admin can inspect and change space document assignments", async ({ page }) => {
+test("admin can add and remove reusable documents from a space", async ({ page }) => {
   await installApiMocks(page, "admin", { documents: [libraryDocument, assignedDocument] });
   await signIn(page, "admin");
   await page.getByRole("link", { name: "Open knowledge base" }).click();
 
   await expect(page).toHaveURL(/\/admin\/knowledge-base$/);
   await expect(page.getByRole("heading", { name: "Synthetic patient guide sources" })).toBeVisible();
-  await expect(page.getByText("Assigned patient guide", { exact: true })).toBeVisible();
-  await expect(page.getByText("Unassigned ingested sources", { exact: true })).toBeVisible();
+  await expect(page.getByText("Assigned patient guide", { exact: true }).first()).toBeVisible();
+  await expect(page.getByText("All system-ingested sources", { exact: true })).toBeVisible();
   await expect(page.getByText("Library medication guide", { exact: true })).toBeVisible();
 
   await page.getByRole("button", { name: "Add to selected space" }).click();
-  await expect(page.getByText("0 unassigned", { exact: true })).toBeVisible();
-  const assignedRow = page.getByRole("row").filter({ hasText: "Library medication guide" });
-  await expect(assignedRow.getByRole("button", { name: "Remove from space" })).toBeVisible();
+  const assignedRow = page.getByRole("row").filter({ hasText: "Library medication guide" }).last();
+  await expect(assignedRow.getByRole("button", { name: "Remove from selected space" })).toBeVisible();
   page.once("dialog", (dialog) => void dialog.accept());
-  await assignedRow.getByRole("button", { name: "Remove from space" }).click();
-  await expect(page.getByText("1 unassigned", { exact: true })).toBeVisible();
+  await assignedRow.getByRole("button", { name: "Remove from selected space" }).click();
+  await expect(assignedRow.getByRole("button", { name: "Add to selected space" })).toBeVisible();
 });
 
 test("admin can inspect dense, exact, fusion, and reranking retrieval diagnostics", async ({ page }) => {

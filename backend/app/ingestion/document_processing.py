@@ -16,7 +16,7 @@ from app.ingestion.parsers import parse_document
 from app.ingestion.scanner import scan_document
 from app.ingestion.storage import DocumentStorage
 from app.knowledge_bases.settings import ingestion_settings
-from app.models.domain import Document, DocumentChunk, IngestionJob, KnowledgeBase
+from app.models.domain import Document, DocumentChunk, IngestionJob
 from app.models.enums import DocumentStatus, EmbeddingIndexStatus, IngestionJobStatus
 from app.observability import application_stage_span
 from app.observability.metrics import record_prompt_injection
@@ -135,14 +135,10 @@ def _prepare_document(
         "ingestion.chunk",
         attributes={"cura.document_format": document.mime_type},
     ) as chunk_span:
-        # A space may use narrower settings, but never controls parser behavior
-        # or whether a pending request becomes indexable.
-        space = (
-            session.get(KnowledgeBase, document.knowledge_base_id)
-            if document.knowledge_base_id
-            else None
-        )
-        configured_chunking = ingestion_settings(space)
+        # Chunks belong to the reusable source document, not to one space.
+        # Space membership controls retrieval scope; it never duplicates or
+        # re-chunks a shared source.
+        configured_chunking = ingestion_settings(None)
         parsed_chunks = chunk_document(
             normalized.document,
             chunk_size_tokens=configured_chunking.chunk_size_tokens,

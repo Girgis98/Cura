@@ -103,7 +103,7 @@ def _scoped_statement(
             ),
             (
                 "scope_knowledge_base_ids",
-                "d.knowledge_base_id",
+                "dka_scope.knowledge_base_id",
                 _scope_values(effective_scope.knowledge_base_ids),
             ),
             (
@@ -125,7 +125,19 @@ def _scoped_statement(
         for parameter_name, column_name, values in dimensions:
             if values is None:
                 continue
-            clauses.append(f"AND {column_name} IN :{parameter_name}")
+            if parameter_name == "scope_knowledge_base_ids":
+                clauses.append(
+                    "AND ("
+                    f"d.knowledge_base_id IN :{parameter_name} "
+                    "OR EXISTS ("
+                    "SELECT 1 FROM document_knowledge_base_assignments AS dka_scope "
+                    "WHERE dka_scope.document_id = d.id "
+                    f"AND {column_name} IN :{parameter_name}"
+                    ")"
+                    ")"
+                )
+            else:
+                clauses.append(f"AND {column_name} IN :{parameter_name}")
             parameters[parameter_name] = values
             bindings.append(bindparam(parameter_name, expanding=True))
 
@@ -161,9 +173,24 @@ def lexical_retrieve(
                ts_rank_cd(c.search_vector, websearch_to_tsquery('simple', :query)) AS score
         FROM document_chunks AS c
         JOIN documents AS d ON d.id = c.document_id
-        JOIN knowledge_bases AS kb ON kb.id = d.knowledge_base_id
         WHERE d.status = 'ready'
-          AND kb.status = 'published'
+          AND (
+                EXISTS (
+                    SELECT 1
+                    FROM document_knowledge_base_assignments AS dka
+                    JOIN knowledge_bases AS kb ON kb.id = dka.knowledge_base_id
+                    WHERE dka.document_id = d.id
+                      AND kb.status = 'published'
+                )
+                OR (
+                    d.knowledge_base_id IS NOT NULL
+                    AND EXISTS (
+                        SELECT 1 FROM knowledge_bases AS kb_legacy
+                        WHERE kb_legacy.id = d.knowledge_base_id
+                          AND kb_legacy.status = 'published'
+                    )
+                )
+          )
           AND c.search_vector @@ websearch_to_tsquery('simple', :query)
           /* retrieval_scope */
         ORDER BY score DESC, c.id
@@ -217,10 +244,25 @@ def dense_retrieve(
         FROM chunk_embeddings AS e
         JOIN document_chunks AS c ON c.id = e.chunk_id
         JOIN documents AS d ON d.id = c.document_id
-        JOIN knowledge_bases AS kb ON kb.id = d.knowledge_base_id
         WHERE e.embedding_index_id = :embedding_index_id
           AND d.status = 'ready'
-          AND kb.status = 'published'
+          AND (
+                EXISTS (
+                    SELECT 1
+                    FROM document_knowledge_base_assignments AS dka
+                    JOIN knowledge_bases AS kb ON kb.id = dka.knowledge_base_id
+                    WHERE dka.document_id = d.id
+                      AND kb.status = 'published'
+                )
+                OR (
+                    d.knowledge_base_id IS NOT NULL
+                    AND EXISTS (
+                        SELECT 1 FROM knowledge_bases AS kb_legacy
+                        WHERE kb_legacy.id = d.knowledge_base_id
+                          AND kb_legacy.status = 'published'
+                    )
+                )
+          )
           /* retrieval_scope */
         ORDER BY e.embedding <=> CAST(:embedding AS vector), c.id
         LIMIT :top_k

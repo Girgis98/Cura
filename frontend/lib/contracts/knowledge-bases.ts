@@ -11,7 +11,9 @@ export type DocumentStatus =
 
 export interface KnowledgeDocument {
   id: string;
+  /** Deprecated compatibility value; use knowledge_base_ids for membership. */
   knowledge_base_id: string | null;
+  knowledge_base_ids: string[];
   title: string;
   filename: string;
   version: number;

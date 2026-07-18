@@ -32,7 +32,7 @@ flowchart LR
     CITE --> CONV
 
     ADMIN_UPLOAD[Staff upload / document library] --> STORE[Private document storage]
-    STORE --> ASSIGN[Explicit one-space document assignment]
+    STORE --> ASSIGN[Explicit many-to-many document memberships]
     ASSIGN --> SPACE_RETRIEVAL[Published-space retrieval scope]
     PATIENT_UPLOAD[Patient KB request upload] --> PENDING[Pending isolated files]
     PENDING --> REVIEW[Review and validation]
@@ -80,8 +80,11 @@ state. Selecting a different space always starts a new conversation rather
 than mixing evidence or transcript context.
 
 Staff members create a draft space, choose its per-space ingestion/retrieval
-settings, upload documents, assign ready library sources, and publish only
-once every assigned document is ready.
+settings, upload sources into the shared ingested document library, and add
+any ready source to zero, one, or many spaces. Membership is independent of
+the source record: removing a source from one space never removes it from
+another space or from the library. A space can be published only once every
+document currently assigned to it is ready.
 Patients may create a separate request in `draft`, attach files, and submit it
 for review. Those files have `PENDING_REVIEW` status, no knowledge-base ID,
 and no ingestion job or searchable chunks. The server enforces the request
@@ -143,13 +146,13 @@ stream is interrupted.
 
 ### Document ingestion
 
-1. A staff upload to the document library or a draft/published space applies size, extension,
-   MIME/content, checksum, and duplicate checks before private storage and a
-   durable ingestion-job record. A library upload has no knowledge-base
-   assignment and is therefore never included in patient retrieval until a
-   staff member explicitly assigns it. A patient-request upload is stored in the
-   same private storage but remains isolated with no ingestion job until an
-   authorized approval.
+1. A staff upload applies size, extension, MIME/content, checksum, and
+   duplicate checks before private storage and a durable ingestion-job record.
+   Uploads enter the shared ingested document library and have no required
+   space destination. A ready source is included in patient retrieval only
+   for published spaces to which it has an explicit membership. A patient-
+   request upload is stored in the same private storage but remains isolated
+   with no ingestion job until an authorized approval.
 2. The worker extracts text and provenance: PyMuPDF4LLM retains PDF Markdown
    and page information, while the other parsers retain the closest available
    structure.
@@ -161,6 +164,12 @@ stream is interrupted.
 5. A new embedding model, dimensions, normalization, prefix, or revision
    creates a separate index build. The old active index is retained until the
    new one is complete, validated, and atomically activated.
+
+The `document_knowledge_base_assignments` table is authoritative for source
+membership. A ready source may belong to zero, one, or many spaces; a source
+with no memberships remains safely in the global library and is not included
+in patient retrieval. The legacy scalar `documents.knowledge_base_id` is
+retained only as a compatibility projection for older clients and rows.
 
 ## Retrieval and grounding
 

@@ -42,7 +42,7 @@ browser tab, then revalidated with `GET /auth/me`.
 | A5 | Knowledge → create space | `POST /knowledge-bases` | Implemented; schema/RBAC/integration coverage |
 | A6 | Knowledge → selected-space settings | `PATCH /knowledge-bases/{id}` | Implemented; UI validates chunk window/overlap and backend validates lifecycle |
 | A7 | Knowledge → upload/status/preview | document create/list/preview/reindex routes | Implemented; ingestion parser, chunking, scan, and pgvector integration tests |
-| A7a | Knowledge → document library and space assignment | optional destination on upload, assign/unassign routes, assigned/library tables | Implemented; unassigned sources are excluded from retrieval and assignment changes are audited |
+| A7a | Knowledge → shared document library and space memberships | library upload, many-to-many assign/unassign routes, membership-aware tables | Implemented; zero-membership sources remain in the library, retrieval is restricted to published spaces with a membership, and every membership change is audited |
 | A8 | Knowledge → Publish / Archive | publish/archive routes | Implemented; integration state checks and disabled archived controls |
 | A9 | Knowledge → Members | membership list/grant/revoke routes | Implemented; restricted-space grant/revoke integration coverage |
 | A10 | Review queue → request detail | review start/validate/decision routes | Implemented; role/state contract coverage |
@@ -62,7 +62,7 @@ browser tab, then revalidated with `GET /auth/me`.
 | M2 | Knowledge → create draft | `POST /knowledge-bases` | Implemented; schema and integration coverage |
 | M3 | Knowledge → settings | `PATCH /knowledge-bases/{id}` | Implemented; archived guard is server-enforced |
 | M4 | Knowledge → document controls | document upload/preview/disable/delete/reindex | Implemented; parser/worker failure states visible |
-| M4a | Knowledge → assigned document curation | library list, add/remove assignment controls | Implemented; ready-only assignment with explicit single-space semantics |
+| M4a | Knowledge → assigned document curation | library list, add/remove membership controls | Implemented; ready-only many-to-many membership, with independent removal from each space |
 | M5 | Knowledge → Test retrieval | `POST /retrieval/test` | Implemented; retrieval scope, dense/lexical/RRF diagnostics, optional reranking details, and fusion tests |
 | M6 | Knowledge → Publish | publish route | Implemented; incomplete documents return conflict |
 | M7 | Knowledge → Archive | archive route | Implemented; later upload is rejected |

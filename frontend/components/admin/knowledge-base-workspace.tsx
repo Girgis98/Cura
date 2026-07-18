@@ -44,6 +44,10 @@ function scoreLabel(score: number | null): string {
   return score === null ? "—" : score.toFixed(4);
 }
 
+function documentSpaceIds(document: KnowledgeDocument): string[] {
+  return document.knowledge_base_ids ?? (document.knowledge_base_id ? [document.knowledge_base_id] : []);
+}
+
 export function KnowledgeBaseWorkspace() {
   const { session } = useAuth();
   const [documents, setDocuments] = useState<KnowledgeDocument[]>([]);
@@ -66,7 +70,6 @@ export function KnowledgeBaseWorkspace() {
   const [title, setTitle] = useState("");
   const [collection, setCollection] = useState("default");
   const [language, setLanguage] = useState("");
-  const [uploadTarget, setUploadTarget] = useState<"selected_space" | "library">("selected_space");
   const [query, setQuery] = useState("");
   const [results, setResults] = useState<RetrievalTestResponse | null>(null);
   const [loading, setLoading] = useState(true);
@@ -76,19 +79,10 @@ export function KnowledgeBaseWorkspace() {
   const accessToken = session?.accessToken;
   const selectedSpace = spaces.find((space) => space.id === selectedKnowledgeBaseId) ?? null;
   const scopedDocuments = useMemo(
-    () => documents.filter((document) => document.knowledge_base_id === selectedKnowledgeBaseId),
+    () => documents.filter((document) => documentSpaceIds(document).includes(selectedKnowledgeBaseId)),
     [documents, selectedKnowledgeBaseId]
   );
-  const libraryDocuments = useMemo(
-    () => documents.filter((document) => document.knowledge_base_id === null),
-    [documents]
-  );
-  const assignedElsewhereDocuments = useMemo(
-    () => documents.filter(
-      (document) => document.knowledge_base_id !== null && document.knowledge_base_id !== selectedKnowledgeBaseId
-    ),
-    [documents, selectedKnowledgeBaseId]
-  );
+  const libraryDocuments = documents;
   const hasActiveIngestion = useMemo(
     () => documents.some((document) => document.status === "queued" || document.status === "processing"),
     [documents]
@@ -233,14 +227,6 @@ export function KnowledgeBaseWorkspace() {
     setError(null);
     const formData = new FormData();
     formData.set("file", file);
-    if (uploadTarget === "selected_space" && !selectedKnowledgeBaseId) {
-      setError("Create or select a knowledge-base space before uploading documents.");
-      setWorking(null);
-      return;
-    }
-    if (uploadTarget === "selected_space") {
-      formData.set("knowledge_base_id", selectedKnowledgeBaseId);
-    }
     formData.set("title", title);
     formData.set("collection", collection || "default");
     if (language.trim()) {
@@ -651,14 +637,7 @@ export function KnowledgeBaseWorkspace() {
             </CardHeader>
             <CardContent>
               <form className="space-y-4" onSubmit={(event) => void uploadDocument(event)}>
-                <label className="block space-y-1.5 text-sm font-medium text-ink">
-                  Add to
-                  <select className="cura-field" value={uploadTarget} onChange={(event) => setUploadTarget(event.target.value as "selected_space" | "library")} disabled={working !== null}>
-                    <option value="selected_space">Selected space{selectedSpace ? ` · ${selectedSpace.name}` : ""}</option>
-                    <option value="library">Ingested document library (unassigned)</option>
-                  </select>
-                  <span className="block text-xs font-normal leading-5 text-ink-muted">Library uploads are ingested and can be assigned to a space after they reach Ready.</span>
-                </label>
+                <p className="rounded-lg bg-mist p-3 text-sm leading-5 text-ink-muted">Every upload enters the shared ingested document library. After it reaches Ready, add it to any number of spaces; removing it from one space never removes it from another.</p>
                 <label className="block space-y-1.5 text-sm font-medium text-ink">
                   File
                   <Input
@@ -680,9 +659,9 @@ export function KnowledgeBaseWorkspace() {
                   Language (optional)
                   <Input value={language} onChange={(event) => setLanguage(event.target.value)} maxLength={32} placeholder="en" />
                 </label>
-                <Button type="submit" className="w-full" disabled={working !== null || (uploadTarget === "selected_space" && (!selectedKnowledgeBaseId || selectedSpace?.status === "archived"))}>
+                <Button type="submit" className="w-full" disabled={working !== null}>
                   <Upload className="mr-2 h-4 w-4" aria-hidden="true" />
-                  {working === "upload" ? "Uploading…" : uploadTarget === "library" ? "Ingest into library" : "Upload to selected space"}
+                  {working === "upload" ? "Uploading…" : "Ingest document"}
                 </Button>
               </form>
             </CardContent>
@@ -743,7 +722,7 @@ export function KnowledgeBaseWorkspace() {
             <CardHeader>
               <div className="flex flex-wrap items-center justify-between gap-3">
                 <div>
-                  <p className="cura-eyebrow">Assigned documents</p>
+                  <p className="cura-eyebrow">Space membership</p>
                   <h2 className="text-lg font-bold">{selectedSpace ? `${selectedSpace.name} sources` : "Select a space"}</h2>
                 </div>
                 {hasActiveIngestion ? <StatusBadge tone="warning">Polling active jobs</StatusBadge> : null}
@@ -752,7 +731,7 @@ export function KnowledgeBaseWorkspace() {
             <CardContent className="overflow-x-auto">
               {loading ? <p className="text-sm text-ink-muted">Loading documents…</p> : null}
               {!loading && scopedDocuments.length === 0 ? (
-                <p className="text-sm leading-6 text-ink-muted">No documents are assigned to this space. Add a Ready document from the ingested library below or upload directly here.</p>
+                <p className="text-sm leading-6 text-ink-muted">No documents are in this space. Add any Ready source from the shared ingested document library below.</p>
               ) : null}
               {scopedDocuments.length > 0 ? (
                 <table className="min-w-full text-left text-sm">
@@ -803,7 +782,7 @@ export function KnowledgeBaseWorkspace() {
                             </Button>
                             <Button type="button" size="small" variant="ghost" onClick={() => void updateDocumentAssignment(document, "unassign")} disabled={working !== null || selectedSpace?.status === "archived"}>
                               <Unlink className="mr-1 h-3.5 w-3.5" aria-hidden="true" />
-                              {working === `unassign-${document.id}` ? "Removing…" : "Remove from space"}
+                              {working === `unassign-${document.id}` ? "Removing…" : "Remove from selected space"}
                             </Button>
                             <Button type="button" size="small" variant="ghost" onClick={() => void deleteDocument(document)} disabled={working !== null}>
                               <Trash2 className="mr-1 h-3.5 w-3.5" aria-hidden="true" />
@@ -823,27 +802,28 @@ export function KnowledgeBaseWorkspace() {
             <CardHeader>
               <div className="flex flex-wrap items-center justify-between gap-3">
                 <div>
-                  <p className="cura-eyebrow">Ingested library</p>
-                  <h2 className="text-lg font-bold">Unassigned ingested sources</h2>
+                  <p className="cura-eyebrow">Ingested document library</p>
+                  <h2 className="text-lg font-bold">All system-ingested sources</h2>
                 </div>
-                <StatusBadge tone="neutral">{libraryDocuments.length} unassigned</StatusBadge>
+                <StatusBadge tone="neutral">{libraryDocuments.length} document{libraryDocuments.length === 1 ? "" : "s"}</StatusBadge>
               </div>
-              <p className="mt-2 text-sm leading-6 text-ink-muted">These documents are stored and indexed but are excluded from patient retrieval until assigned to a published space. A document has one active space assignment at a time; assignment reuses its existing chunks, so reindex after changing space-specific chunk settings.</p>
+              <p className="mt-2 text-sm leading-6 text-ink-muted">Every source remains here after ingestion, whether it belongs to zero, one, or many spaces. Add or remove the selected space membership without moving or deleting the source.</p>
             </CardHeader>
             <CardContent className="overflow-x-auto">
-              {libraryDocuments.length === 0 ? <p className="text-sm text-ink-muted">No unassigned documents. Use “Ingested document library” when uploading a source.</p> : null}
+              {libraryDocuments.length === 0 ? <p className="text-sm text-ink-muted">No ingested documents yet. Use “Ingest document” above to add a reusable source.</p> : null}
               {libraryDocuments.length > 0 ? (
                 <table className="min-w-full text-left text-sm">
                   <thead className="border-b border-line/20 text-xs uppercase tracking-wide text-ink-soft">
-                    <tr><th className="px-2 py-3 font-semibold">Document</th><th className="px-2 py-3 font-semibold">Status</th><th className="px-2 py-3 font-semibold">Provenance</th><th className="px-2 py-3 font-semibold">Action</th></tr>
+                    <tr><th className="px-2 py-3 font-semibold">Document</th><th className="px-2 py-3 font-semibold">Status</th><th className="px-2 py-3 font-semibold">Space memberships</th><th className="px-2 py-3 font-semibold">Provenance</th><th className="px-2 py-3 font-semibold">Action</th></tr>
                   </thead>
                   <tbody>
                     {libraryDocuments.map((document) => (
                       <tr key={document.id} className={cn("border-b border-line/10 align-top", selectedDocument?.id === document.id ? "bg-teal/5" : "")}>
                         <td className="px-2 py-3"><button type="button" onClick={() => void selectDocument(document)} className="text-left focus:outline-none focus:ring-2 focus:ring-teal"><p className="font-semibold text-ink">{document.title}</p><p className="mt-1 text-xs text-ink-soft">{document.filename} · version {document.version}</p></button></td>
                         <td className="px-2 py-3"><StatusBadge tone={statusTone(document.status)}>{document.status}</StatusBadge>{document.failure_reason ? <p className="mt-2 max-w-48 text-xs leading-5 text-[rgb(var(--danger-fg))]">{document.failure_reason}</p> : null}</td>
+                        <td className="px-2 py-3 text-xs leading-5 text-ink-muted">{documentSpaceIds(document).length === 0 ? <span>None yet</span> : <span>{documentSpaceIds(document).map((spaceId) => spaces.find((space) => space.id === spaceId)?.name ?? "Unknown space").join(", ")}</span>}</td>
                         <td className="px-2 py-3 text-xs leading-5 text-ink-muted"><p>{document.page_count ?? "—"} pages · {document.chunk_count ?? "—"} chunks</p><p>{document.parser_name ?? "Parser pending"}</p></td>
-                        <td className="px-2 py-3"><Button type="button" size="small" variant="secondary" onClick={() => void updateDocumentAssignment(document, "assign")} disabled={working !== null || document.status !== "ready" || !selectedKnowledgeBaseId || selectedSpace?.status === "archived"}><FolderPlus className="mr-1 h-3.5 w-3.5" aria-hidden="true" />{working === `assign-${document.id}` ? "Adding…" : "Add to selected space"}</Button>{document.status !== "ready" ? <p className="mt-1 text-xs text-ink-muted">Available after ingestion is Ready.</p> : null}</td>
+                        <td className="px-2 py-3"><Button type="button" size="small" variant={documentSpaceIds(document).includes(selectedKnowledgeBaseId) ? "ghost" : "secondary"} onClick={() => void updateDocumentAssignment(document, documentSpaceIds(document).includes(selectedKnowledgeBaseId) ? "unassign" : "assign")} disabled={working !== null || document.status !== "ready" || !selectedKnowledgeBaseId || selectedSpace?.status === "archived"}>{documentSpaceIds(document).includes(selectedKnowledgeBaseId) ? <Unlink className="mr-1 h-3.5 w-3.5" aria-hidden="true" /> : <FolderPlus className="mr-1 h-3.5 w-3.5" aria-hidden="true" />}{working === `${documentSpaceIds(document).includes(selectedKnowledgeBaseId) ? "unassign" : "assign"}-${document.id}` ? "Updating…" : documentSpaceIds(document).includes(selectedKnowledgeBaseId) ? "Remove from selected space" : "Add to selected space"}</Button>{document.status !== "ready" ? <p className="mt-1 text-xs text-ink-muted">Available after ingestion is Ready.</p> : null}</td>
                       </tr>
                     ))}
                   </tbody>
@@ -851,13 +831,6 @@ export function KnowledgeBaseWorkspace() {
               ) : null}
             </CardContent>
           </Card>
-
-          {assignedElsewhereDocuments.length > 0 ? (
-            <Card>
-              <CardHeader><p className="cura-eyebrow">Assigned elsewhere</p><h2 className="text-lg font-bold">Documents in other spaces</h2><p className="mt-2 text-sm leading-6 text-ink-muted">Remove a document from its current space before assigning it here.</p></CardHeader>
-              <CardContent><ul className="space-y-2">{assignedElsewhereDocuments.map((document) => <li key={document.id} className="flex flex-wrap items-center justify-between gap-2 rounded-md bg-mist px-3 py-2 text-sm"><span><span className="font-medium text-ink">{document.title}</span><span className="ml-2 text-xs text-ink-muted">{spaces.find((space) => space.id === document.knowledge_base_id)?.name ?? "Unknown space"}</span></span><StatusBadge tone={statusTone(document.status)}>{document.status}</StatusBadge></li>)}</ul></CardContent>
-            </Card>
-          ) : null}
 
           {selectedDocument ? (
             <Card>

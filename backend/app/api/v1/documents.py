@@ -21,7 +21,7 @@ from app.ingestion.service import (
 )
 from app.ingestion.storage import DocumentStorage, UploadValidationError, validate_upload
 from app.knowledge_bases.service import KnowledgeBaseAccessError, ensure_space_access
-from app.models.domain import Document, DocumentChunk
+from app.models.domain import Document, DocumentChunk, DocumentKnowledgeBaseAssignment
 from app.models.enums import DocumentStatus, KnowledgeBaseStatus
 from app.models.user import User, UserRole
 from app.schemas.documents import (
@@ -39,10 +39,37 @@ StaffOnly = Annotated[User, Depends(_staff_only)]
 DbSession = Annotated[Session, Depends(get_db)]
 
 
-def _document_public(document: Document) -> DocumentPublic:
+def _document_space_ids(session: Session, document_ids: list[str]) -> dict[str, list[str]]:
+    if not document_ids:
+        return {}
+    assignments: dict[str, list[str]] = {document_id: [] for document_id in document_ids}
+    rows = session.execute(
+        select(
+            DocumentKnowledgeBaseAssignment.document_id,
+            DocumentKnowledgeBaseAssignment.knowledge_base_id,
+        )
+        .where(DocumentKnowledgeBaseAssignment.document_id.in_(document_ids))
+        .order_by(
+            DocumentKnowledgeBaseAssignment.document_id,
+            DocumentKnowledgeBaseAssignment.knowledge_base_id,
+        )
+    )
+    for document_id, knowledge_base_id in rows:
+        assignments[document_id].append(knowledge_base_id)
+    return assignments
+
+
+def _document_public(
+    document: Document, *, knowledge_base_ids: list[str] | None = None
+) -> DocumentPublic:
+    space_ids = list(knowledge_base_ids or [])
+    if document.knowledge_base_id and document.knowledge_base_id not in space_ids:
+        # Compatibility for rows created before the membership migration.
+        space_ids.insert(0, document.knowledge_base_id)
     return DocumentPublic(
         id=document.id,
-        knowledge_base_id=document.knowledge_base_id,
+        knowledge_base_id=space_ids[0] if space_ids else None,
+        knowledge_base_ids=space_ids,
         title=document.title,
         filename=document.filename,
         version=document.version,
@@ -128,7 +155,11 @@ async def upload_document(
     except Exception:
         session.rollback()
         raise
-    return DocumentResponse(document=_document_public(document))
+    return DocumentResponse(
+        document=_document_public(
+            document, knowledge_base_ids=_document_space_ids(session, [document.id])[document.id]
+        )
+    )
 
 
 @router.get("", response_model=DocumentListResponse)
@@ -146,7 +177,13 @@ def list_documents(
             .limit(limit)
         )
     )
-    return DocumentListResponse(items=[_document_public(document) for document in documents])
+    space_ids = _document_space_ids(session, [document.id for document in documents])
+    return DocumentListResponse(
+        items=[
+            _document_public(document, knowledge_base_ids=space_ids[document.id])
+            for document in documents
+        ]
+    )
 
 
 @router.get("/{document_id}", response_model=DocumentResponse)
@@ -156,7 +193,12 @@ def read_document(
     session: DbSession,
 ) -> DocumentResponse:
     del current_user
-    return DocumentResponse(document=_document_public(_document_or_404(session, document_id)))
+    document = _document_or_404(session, document_id)
+    return DocumentResponse(
+        document=_document_public(
+            document, knowledge_base_ids=_document_space_ids(session, [document.id])[document.id]
+        )
+    )
 
 
 @router.post("/{document_id}/assign", response_model=DocumentResponse)
@@ -183,7 +225,11 @@ def assign_document(
     except (KnowledgeBaseAccessError, LookupError) as error:
         session.rollback()
         raise HTTPException(status_code=403, detail="Knowledge base is not available") from error
-    return DocumentResponse(document=_document_public(document))
+    return DocumentResponse(
+        document=_document_public(
+            document, knowledge_base_ids=_document_space_ids(session, [document.id])[document.id]
+        )
+    )
 
 
 @router.post("/{document_id}/unassign", response_model=DocumentResponse)
@@ -210,7 +256,11 @@ def unassign_document(
     except (KnowledgeBaseAccessError, LookupError) as error:
         session.rollback()
         raise HTTPException(status_code=403, detail="Knowledge base is not available") from error
-    return DocumentResponse(document=_document_public(document))
+    return DocumentResponse(
+        document=_document_public(
+            document, knowledge_base_ids=_document_space_ids(session, [document.id])[document.id]
+        )
+    )
 
 
 @router.get("/{document_id}/preview", response_model=DocumentPreviewResponse)
@@ -242,7 +292,9 @@ def preview_document(
         for chunk in chunks
     ]
     return DocumentPreviewResponse(
-        document=_document_public(document),
+        document=_document_public(
+            document, knowledge_base_ids=_document_space_ids(session, [document.id])[document.id]
+        ),
         extracted_text="\n\n".join(chunk.content for chunk in chunks)[:20_000],
         chunks=preview_chunks,
     )
@@ -264,7 +316,11 @@ def reindex_document(
     except ValueError as error:
         session.rollback()
         raise HTTPException(status_code=409, detail=str(error)) from error
-    return DocumentResponse(document=_document_public(document))
+    return DocumentResponse(
+        document=_document_public(
+            document, knowledge_base_ids=_document_space_ids(session, [document.id])[document.id]
+        )
+    )
 
 
 @router.post("/{document_id}/disable", response_model=DocumentResponse)
@@ -277,7 +333,11 @@ def disable_document_route(
     disable_document(session, document=document, actor=current_user)
     session.commit()
     session.refresh(document)
-    return DocumentResponse(document=_document_public(document))
+    return DocumentResponse(
+        document=_document_public(
+            document, knowledge_base_ids=_document_space_ids(session, [document.id])[document.id]
+        )
+    )
 
 
 @router.delete("/{document_id}", status_code=status.HTTP_204_NO_CONTENT)
