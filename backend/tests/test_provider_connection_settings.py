@@ -155,6 +155,109 @@ async def test_local_discovery_searches_role_specific_enabled_runtimes(
     assert response.items[1].base_url == "http://vllm-embeddings:8000/v1"
 
 
+@pytest.mark.asyncio()
+async def test_local_runtime_discovery_honors_framework_and_generation_role(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    monkeypatch.setattr(
+        "app.api.v1.providers.get_settings",
+        lambda: Settings(local_runtime_allowlist="hugging_face_local,ollama,vllm,infinity"),
+    )
+    seen_urls: list[str | None] = []
+
+    class FakeAdapter:
+        def __init__(self, *, base_url: str | None = None, **_kwargs: object) -> None:
+            seen_urls.append(base_url)
+
+        async def discover_models(self) -> list[ProviderModel]:
+            return [
+                ProviderModel(
+                    model_id="Qwen/Qwen3.5-0.8B",
+                    display_name="Qwen/Qwen3.5-0.8B",
+                    capabilities=ModelCapabilities(
+                        capability_source=CapabilitySource.PROVIDER_METADATA,
+                    ),
+                )
+            ]
+
+    def fake_adapter(connection: object, **_kwargs: object) -> FakeAdapter:
+        base_url = getattr(connection, "base_url", None)
+        return FakeAdapter(base_url=base_url if isinstance(base_url, str) else None)
+
+    monkeypatch.setattr("app.api.v1.providers.adapter_for_connection", fake_adapter)
+    response = await discover_local_provider_models(
+        LocalProviderDiscoveryRequest(
+            source="runtime",
+            framework="vllm",
+            role="generation",
+        ),
+        cast(object, None),
+    )
+
+    assert [item.display_name for item in response.items] == ["vLLM · generation"]
+    assert response.items[0].framework == "vllm"
+    assert response.items[0].roles == ["generation"]
+    assert [model.provider_model_id for model in response.items[0].models] == [
+        "Qwen/Qwen3.5-0.8B"
+    ]
+    assert seen_urls == ["http://vllm-chat:8000/v1"]
+
+
+@pytest.mark.asyncio()
+async def test_local_runtime_discovery_excludes_non_generation_models_for_shared_runtimes(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    monkeypatch.setattr(
+        "app.api.v1.providers.get_settings",
+        lambda: Settings(local_runtime_allowlist="hugging_face_local,ollama"),
+    )
+
+    class HuggingFaceAdapter:
+        async def discover_models(self) -> list[ProviderModel]:
+            return [
+                ProviderModel(
+                    model_id="Alibaba-NLP/gte-Qwen2-1.5B-instruct",
+                    display_name="GTE Qwen",
+                    capabilities=ModelCapabilities(
+                        capability_source=CapabilitySource.INTERNAL_CATALOG,
+                    ),
+                )
+            ]
+
+    class OllamaAdapter:
+        async def discover_models(self) -> list[ProviderModel]:
+            return [
+                ProviderModel(
+                    model_id="hf.co/unsloth/Qwen3.5-0.8B-GGUF:Q4_K_M",
+                    display_name="hf.co/unsloth/Qwen3.5-0.8B-GGUF:Q4_K_M",
+                    capabilities=ModelCapabilities(
+                        capability_source=CapabilitySource.PROVIDER_METADATA,
+                    ),
+                )
+            ]
+
+    def fake_adapter(connection: object, **_kwargs: object) -> object:
+        provider_type = getattr(connection, "provider_type", None)
+        if provider_type == "ollama":
+            return OllamaAdapter()
+        return HuggingFaceAdapter()
+
+    monkeypatch.setattr("app.api.v1.providers.adapter_for_connection", fake_adapter)
+    response = await discover_local_provider_models(
+        LocalProviderDiscoveryRequest(
+            source="runtime",
+            framework="all",
+            role="generation",
+        ),
+        cast(object, None),
+    )
+
+    assert [item.display_name for item in response.items] == ["Ollama"]
+    assert [model.provider_model_id for model in response.items[0].models] == [
+        "hf.co/unsloth/Qwen3.5-0.8B-GGUF:Q4_K_M"
+    ]
+
+
 @pytest.mark.asyncio
 async def test_local_catalog_discovery_searches_selected_framework_without_runtime_models(
     monkeypatch: pytest.MonkeyPatch,

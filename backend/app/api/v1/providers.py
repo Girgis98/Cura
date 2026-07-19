@@ -23,6 +23,7 @@ from app.models.enums import DeploymentMode as ModelDeploymentMode
 from app.models.enums import ProviderConnectionStatus, SensitiveDataPolicy
 from app.models.user import User, UserRole
 from app.providers import DEFAULT_PROVIDER_REGISTRY, ProviderError, ProviderRole, ProviderType
+from app.providers.base import ModelCapabilities
 from app.providers.catalog_search import (
     CatalogFramework,
     catalog_frameworks,
@@ -149,6 +150,83 @@ _LOCAL_FRAMEWORK_BY_PROVIDER: dict[ProviderType, CatalogFramework] = {
     ProviderType.OLLAMA: "ollama",
     ProviderType.VLLM: "vllm",
 }
+
+_EMBEDDING_NAME_HINTS = (
+    "embed",
+    "gte-",
+    "/gte",
+    "e5-",
+    "bge-",
+    "nomic-embed",
+    "text-embedding",
+    "minilm",
+)
+_RERANK_NAME_HINTS = ("rerank", "re-rank", "cross-encoder", "cross_encoder")
+
+
+def _name_suggests_role(model_id: str, role: str) -> bool | None:
+    """Best-effort role guess from model ids when capabilities are still unknown."""
+
+    needle = model_id.casefold()
+    looks_embed = any(hint in needle for hint in _EMBEDDING_NAME_HINTS)
+    looks_rerank = any(hint in needle for hint in _RERANK_NAME_HINTS)
+    if role == "embeddings":
+        if looks_embed:
+            return True
+        if looks_rerank:
+            return False
+        return None
+    if role == "reranking":
+        if looks_rerank:
+            return True
+        if looks_embed:
+            return False
+        return None
+    if looks_embed or looks_rerank:
+        return False
+    return None
+
+
+def _model_matches_discovery_role(
+    *,
+    model_id: str,
+    capabilities: ModelCapabilities,
+    role: str | None,
+    assumed_role: str | None = None,
+) -> bool:
+    """Filter discovered models to the role the administrator asked for.
+
+    Role-specific runtimes (for example dedicated vLLM chat/embed/rerank
+    endpoints) may pass ``assumed_role`` because every model on that endpoint
+    serves that lane even when provider metadata left capabilities blank.
+    """
+
+    if role is None:
+        return True
+    if assumed_role is not None:
+        return assumed_role == role
+
+    caps = capabilities
+    if role == "generation":
+        if caps.chat is True:
+            return True
+        if caps.embeddings is True or caps.reranking is True:
+            return False
+        hint = _name_suggests_role(model_id, role)
+        return True if hint is None else hint
+    if role == "embeddings":
+        if caps.embeddings is True:
+            return True
+        if caps.chat is True or caps.reranking is True:
+            return False
+        hint = _name_suggests_role(model_id, role)
+        return True if hint is None else hint
+    if caps.reranking is True:
+        return True
+    if caps.chat is True or caps.embeddings is True:
+        return False
+    hint = _name_suggests_role(model_id, role)
+    return True if hint is None else hint
 
 
 def _connection_fields(
@@ -348,33 +426,49 @@ async def discover_local_provider_models(
                 )
         return LocalProviderDiscoveryResponse(items=catalog_items)
     items: list[LocalProviderDiscoveryItem] = []
+    selected_frameworks = set(catalog_frameworks(payload.framework))
     for descriptor in DEFAULT_PROVIDER_REGISTRY.list():
         if (
             not descriptor.is_local
             or descriptor.provider_type.value not in settings.parsed_local_runtime_allowlist
         ):
             continue
+        framework = _LOCAL_FRAMEWORK_BY_PROVIDER[descriptor.provider_type]
+        if framework not in selected_frameworks:
+            continue
         if requested_role and requested_role not in {role.value for role in descriptor.roles}:
             continue
 
-        targets = [
-            (
-                descriptor.provider_type.value,
-                descriptor.display_name,
-                _DEFAULT_LOCAL_ENDPOINTS.get(descriptor.provider_type),
-            )
-        ]
+        role_targets: list[str | None]
         if descriptor.provider_type is ProviderType.VLLM:
+            role_targets = [requested_role] if requested_role else list(_VLLM_ROLE_ENDPOINTS)
             targets = [
                 (
                     descriptor.provider_type.value,
-                    f"{descriptor.display_name} · {requested_role or role}",
+                    f"{descriptor.display_name} · {role}",
                     _VLLM_ROLE_ENDPOINTS[role],
+                    role,
                 )
-                for role in ([requested_role] if requested_role else list(_VLLM_ROLE_ENDPOINTS))
+                for role in role_targets
+                if role in _VLLM_ROLE_ENDPOINTS
+            ]
+        else:
+            targets = [
+                (
+                    descriptor.provider_type.value,
+                    descriptor.display_name,
+                    _DEFAULT_LOCAL_ENDPOINTS.get(descriptor.provider_type),
+                    None,
+                )
             ]
 
-        for target_type, display_name, base_url in targets:
+        for target_type, display_name, base_url, assumed_role in targets:
+            matched_role = assumed_role or requested_role
+            item_roles = (
+                [matched_role]
+                if matched_role
+                else sorted(role.value for role in descriptor.roles)
+            )
             connection = ProviderConnection(
                 name=f"local-discovery-{uuid4().hex}",
                 provider_type=target_type,
@@ -389,19 +483,29 @@ async def discover_local_provider_models(
                     model
                     for model in models
                     if (
-                        not query
-                        or query in model.model_id.casefold()
-                        or query in model.display_name.casefold()
+                        (
+                            not query
+                            or query in model.model_id.casefold()
+                            or query in model.display_name.casefold()
+                        )
+                        and _model_matches_discovery_role(
+                            model_id=model.model_id,
+                            capabilities=model.capabilities,
+                            role=requested_role,
+                            assumed_role=assumed_role,
+                        )
                     )
                 ]
+                if not candidates:
+                    continue
                 items.append(
                     LocalProviderDiscoveryItem(
                         provider_type=target_type,
                         display_name=display_name,
                         base_url=base_url,
-                        framework=_LOCAL_FRAMEWORK_BY_PROVIDER[descriptor.provider_type],
+                        framework=framework,
                         source="runtime",
-                        roles=sorted(role.value for role in descriptor.roles),
+                        roles=item_roles,
                         status="available",
                         models=[
                             LocalDiscoveredModelPublic(
@@ -425,9 +529,9 @@ async def discover_local_provider_models(
                         provider_type=target_type,
                         display_name=display_name,
                         base_url=base_url,
-                        framework=_LOCAL_FRAMEWORK_BY_PROVIDER[descriptor.provider_type],
+                        framework=framework,
                         source="runtime",
-                        roles=sorted(role.value for role in descriptor.roles),
+                        roles=item_roles,
                         status="unavailable",
                         error=str(error),
                     )
@@ -438,9 +542,9 @@ async def discover_local_provider_models(
                         provider_type=target_type,
                         display_name=display_name,
                         base_url=base_url,
-                        framework=_LOCAL_FRAMEWORK_BY_PROVIDER[descriptor.provider_type],
+                        framework=framework,
                         source="runtime",
-                        roles=sorted(role.value for role in descriptor.roles),
+                        roles=item_roles,
                         status="unavailable",
                         error="Unable to reach this local runtime.",
                     )

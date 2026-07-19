@@ -1170,39 +1170,49 @@ test("admin can review provider persistence and an embedding-index lifecycle", a
   await expect(page.getByRole("heading", { name: "Configure Cura’s AI runtime" })).toBeVisible();
   await expect(page.getByRole("heading", { name: "Assign the three model roles" })).toBeVisible();
   await expect(page.getByText("Where should patient data run?", { exact: true })).toBeVisible();
-  await page.getByText("Where should patient data run?", { exact: true }).click();
   await expect(page.getByRole("button", { name: /Private local/ })).toBeVisible();
-  await expect(page.locator('button[aria-pressed="true"]')).toHaveCount(1);
+  await expect(page.locator('#data-boundary button[aria-pressed="true"]')).toHaveCount(1);
   await expect(page.getByText(/items blocking validation/, { exact: false })).toBeVisible();
   await expect(page.getByText("What each runtime role controls", { exact: false })).toBeVisible();
+
   await page.getByRole("button", { name: /Controlled hybrid/ }).click();
   await expect(page.getByLabel("Runtime mode")).toHaveValue("hybrid");
   await page.getByLabel("Runtime mode").selectOption("local");
   await expect(page.getByRole("button", { name: /Private local/ })).toHaveAttribute("aria-pressed", "true");
   await page.getByRole("button", { name: /Approved cloud/ }).click();
   await expect(page.getByLabel("Runtime mode")).toHaveValue("cloud");
+
   await expect(page.getByText("Build, inspect, and activate", { exact: true })).toBeVisible();
   await page.getByText("Build, inspect, and activate", { exact: true }).click();
   await expect(page.getByText("Index v2 · text-embedding-3-small", { exact: true })).toBeVisible();
   await expect(page.getByRole("button", { name: "Activate", exact: true })).toBeVisible();
-  await expect(page.getByRole("heading", { name: "Assign runtime roles" })).toBeVisible();
+
   await expect(page.getByRole("tab", { name: /^generation/ })).toBeVisible();
   await expect(page.getByRole("tab", { name: /^embeddings/ })).toBeVisible();
   await expect(page.getByRole("tab", { name: /^reranking/ })).toBeVisible();
-  await expect(page.getByRole("tab", { name: /^generation/ })).toBeEnabled();
-  await expect(page.getByRole("tab", { name: /^embeddings/ })).toBeEnabled();
-  await expect(page.getByRole("tab", { name: /^reranking/ })).toBeEnabled();
+
+  await page.getByRole("button", { name: /Private local/ }).click();
+  await page.getByRole("tab", { name: /^embeddings/ }).click();
+  await page.getByRole("button", { name: "Find a model", exact: true }).click();
   await page.getByLabel("Local model role").selectOption("embeddings");
   await page.getByRole("button", { name: "Search catalogs" }).click();
   await expect(page.getByText("Catalog search found 1 model across 1 framework.", { exact: true })).toBeVisible();
   await expect(page.getByText("GTE Qwen", { exact: true })).toBeVisible();
+
+  await page.getByRole("tab", { name: /^reranking/ }).click();
   await expect(page.getByText("Saved model profiles", { exact: true })).toBeVisible();
   await expect(page.getByRole("button", { name: "Disable reranker", exact: true })).toBeVisible();
   await page.getByRole("button", { name: "Disable reranker", exact: true }).click();
   await expect(page.getByText("Optional reranker is now disabled.", { exact: true })).toBeVisible();
   await expect(page.getByRole("button", { name: "Enable reranker", exact: true })).toBeVisible();
 
+  await page.getByRole("button", { name: /Approved cloud/ }).click();
+  await page.getByRole("tab", { name: /^generation/ }).click();
+  if (await page.getByRole("button", { name: "Add connection", exact: true }).isVisible()) {
+    await page.getByRole("button", { name: "Add connection", exact: true }).click();
+  }
   await page.getByLabel("Connection name").fill("OpenRouter E2E");
+  await page.getByLabel("Provider").selectOption("openrouter");
   await page.getByLabel("API key").fill("not-a-real-secret");
   await page.getByLabel("Application title (optional)").fill("Cura e2e");
   await page.getByLabel("Application URL (optional)").fill("https://e2e.example");
@@ -1255,8 +1265,9 @@ test("admin starts with the active runtime connection selected", async ({ page }
   await signIn(page, "admin");
   await page.getByRole("link", { name: "Open provider setup" }).click();
 
+  await page.getByRole("tab", { name: /^embeddings/ }).click();
   await expect(page.getByRole("button", { name: /Active embedding service/ })).toHaveAttribute("aria-pressed", "true");
-  await expect(page.getByText("Active embedding service", { exact: true }).last()).toBeVisible();
+  await expect(page.getByRole("button", { name: /Active embedding service/ })).toBeVisible();
   await expect(page.getByText("Connection selected", { exact: true })).toBeVisible();
 });
 
@@ -1281,11 +1292,13 @@ test("admin sees a deleted provider connection disappear after refresh", async (
   await signIn(page, "admin");
   await page.getByRole("link", { name: "Open provider setup" }).click();
 
-  await expect(page.getByRole("button", { name: /Retirable provider/ })).toBeVisible();
+  await page.getByText("Manage saved connections", { exact: true }).click();
+  await expect(page.getByRole("button", { name: /Retirable provider/ })).toHaveCount(0);
+  await expect(page.getByText("Retirable provider", { exact: true })).toBeVisible();
   page.once("dialog", (dialog) => void dialog.accept());
   await page.getByRole("button", { name: "Delete", exact: true }).click();
 
-  await expect(page.getByRole("button", { name: /Retirable provider/ })).toHaveCount(0);
+  await expect(page.getByText("Retirable provider", { exact: true })).toHaveCount(0);
   await expect(
     page.getByText("Retirable provider was deleted and removed from the provider inventory.", {
       exact: true
