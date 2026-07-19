@@ -309,6 +309,20 @@ async function installApiMocks(page: Page, role: TestRole, options: ApiMockOptio
       return;
     }
 
+    if (pathname.endsWith("/assistant/status")) {
+      await route.fulfill({
+        contentType: "application/json",
+        body: JSON.stringify({
+          ready: activeRuntimeConfiguration !== null,
+          deployment_mode: activeRuntimeConfiguration?.deployment_mode ?? null,
+          context_leaves_private_environment:
+            activeRuntimeConfiguration?.context_leaves_private_environment ?? false,
+          sensitive_data_policy: activeRuntimeConfiguration ? "approved" : null
+        })
+      });
+      return;
+    }
+
     if (pathname.endsWith("/agent/queue")) {
       await route.fulfill({
         contentType: "application/json",
@@ -795,6 +809,46 @@ test("patient can sign in and render the chat workspace", async ({ page }) => {
   await expect(page.getByRole("heading", { name: "Cura health information assistant" })).toBeVisible();
   await expect(page.getByRole("link", { name: "Chat", exact: true })).toBeVisible();
   await expect(page.getByText("General health information from an approved knowledge base", { exact: false })).toBeVisible();
+  await expect(page.getByText("Assistant ready", { exact: true })).toBeVisible();
+});
+
+test("patient composer is blocked when the assistant is not ready", async ({ page }) => {
+  await installApiMocks(page, "patient");
+  await page.route("**/api/v1/assistant/status", async (route) => {
+    await route.fulfill({
+      contentType: "application/json",
+      body: JSON.stringify({
+        ready: false,
+        deployment_mode: null,
+        context_leaves_private_environment: false,
+        sensitive_data_policy: null
+      })
+    });
+  });
+  await signIn(page, "patient");
+
+  await expect(page.getByText("Assistant not ready", { exact: true })).toBeVisible();
+  await expect(
+    page.getByText("An administrator still needs to complete provider setup", { exact: false })
+  ).toBeVisible();
+  await page.getByLabel("Knowledge base").selectOption(publishedKnowledgeBase.id);
+  await expect(page.getByLabel("Your message")).toBeDisabled();
+  await expect(page.getByRole("button", { name: "Send" })).toBeDisabled();
+  await expect(page.getByRole("button", { name: "Talk to a representative" })).toBeEnabled();
+});
+
+test("admin home shows a provider setup banner when no runtime is active", async ({ page }) => {
+  await installApiMocks(page, "admin");
+  await page.route("**/api/v1/runtime-configurations/current", async (route) => {
+    await route.fulfill({
+      contentType: "application/json",
+      body: JSON.stringify({ configuration: null })
+    });
+  });
+  await signIn(page, "admin");
+
+  await expect(page.getByText("Provider setup required", { exact: true })).toBeVisible();
+  await expect(page.getByRole("link", { name: "Open provider setup" }).first()).toBeVisible();
 });
 
 test("patient composer sends with Enter and requests a representative with Ctrl+Enter", async ({ page }) => {
@@ -1113,12 +1167,13 @@ test("admin can review provider persistence and an embedding-index lifecycle", a
   await page.getByRole("link", { name: "Open provider setup" }).click();
 
   await expect(page).toHaveURL(/\/admin\/setup\/providers$/);
-  await expect(page.getByRole("heading", { name: "Set up Cura’s AI runtime" })).toBeVisible();
-  await expect(page.getByRole("heading", { name: "Choose where patient data runs" })).toBeVisible();
+  await expect(page.getByRole("heading", { name: "Configure Cura’s AI runtime" })).toBeVisible();
+  await expect(page.getByRole("heading", { name: "Assign the three model roles" })).toBeVisible();
+  await expect(page.getByText("Where should patient data run?", { exact: true })).toBeVisible();
+  await page.getByText("Where should patient data run?", { exact: true }).click();
   await expect(page.getByRole("button", { name: /Private local/ })).toBeVisible();
   await expect(page.locator('button[aria-pressed="true"]')).toHaveCount(1);
-  await expect(page.getByRole("heading", { name: "What is ready now?" })).toBeVisible();
-  await expect(page.getByRole("link", { name: /2\. Connection/ })).toHaveAttribute("href", "#provider-connection");
+  await expect(page.getByText(/items blocking validation/, { exact: false })).toBeVisible();
   await expect(page.getByText("What each runtime role controls", { exact: false })).toBeVisible();
   await page.getByRole("button", { name: /Controlled hybrid/ }).click();
   await expect(page.getByLabel("Runtime mode")).toHaveValue("hybrid");

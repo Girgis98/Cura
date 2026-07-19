@@ -13,7 +13,9 @@ import { apiRequest, isAbortError, isApiError } from "@/lib/api";
 import {
   conversationStateLabel,
   evidenceLabelText,
-  formatDateTime
+  formatDateTime,
+  isSystemBlockResponse,
+  responseKindLabel
 } from "@/lib/presentation";
 import { parseSseJson, streamSse } from "@/lib/sse";
 import type {
@@ -27,8 +29,10 @@ import type {
   ConversationWithEventResponse,
   KnowledgeBase,
   KnowledgeBaseListResponse,
+  MessageResponseKind,
   PublicUser,
-  SafetyOutcome
+  SafetyOutcome,
+  ServiceStatus
 } from "@/lib/types";
 import { cn } from "@/lib/utils";
 
@@ -63,6 +67,13 @@ const messageStatuses = new Set<ConversationMessage["status"]>([
   "failed"
 ]);
 
+const responseKinds = new Set<MessageResponseKind>([
+  "provider_not_configured",
+  "provider_unavailable",
+  "safety_refusal",
+  "insufficient_evidence"
+]);
+
 function mergeMessages(
   current: ConversationMessage[],
   incoming: ConversationMessage[]
@@ -90,6 +101,7 @@ function createOptimisticMessage(conversationId: string, content: string): Conve
     status: "pending",
     citations: [],
     evidence_label: null,
+    response_kind: null,
     insufficient_evidence: false,
     safety: null,
     provider: null,
@@ -220,6 +232,9 @@ function normalizeStreamMessage(
       payload.evidence_label === "insufficient"
         ? payload.evidence_label
         : null,
+    response_kind: responseKinds.has(payload.response_kind as MessageResponseKind)
+      ? (payload.response_kind as MessageResponseKind)
+      : null,
     insufficient_evidence: Boolean(payload.insufficient_evidence),
     safety,
     provider: typeof payload.provider === "string" ? payload.provider : null,
@@ -312,6 +327,19 @@ function evidenceTone(label: ConversationMessage["evidence_label"]): "positive" 
   return "danger";
 }
 
+function allowsAnswerFeedback(message: ConversationMessage): boolean {
+  if (isSystemBlockResponse(message.response_kind)) {
+    return false;
+  }
+  if (message.insufficient_evidence) {
+    return false;
+  }
+  if (message.safety?.category || message.safety?.escalation_recommended) {
+    return false;
+  }
+  return true;
+}
+
 function MessageBubble({
   message,
   feedback,
@@ -323,7 +351,9 @@ function MessageBubble({
 }) {
   const isPatient = message.sender_type === "patient";
   const isHuman = message.sender_type === "agent";
-  const evidence = evidenceLabelText(message.evidence_label);
+  const kindLabel = responseKindLabel(message.response_kind);
+  const evidence = kindLabel ? null : evidenceLabelText(message.evidence_label);
+  const showFeedback = !isPatient && !isHuman && message.status === "completed" && allowsAnswerFeedback(message);
   const [copyState, setCopyState] = useState<"idle" | "copied" | "failed">("idle");
 
   async function copyAnswer() {
@@ -359,6 +389,12 @@ function MessageBubble({
         {message.content || (message.status === "streaming" ? "Thinking…" : "")}
       </p>
 
+      {!isPatient && !isHuman && kindLabel ? (
+        <div className="mt-3">
+          <StatusBadge tone="warning">{kindLabel}</StatusBadge>
+        </div>
+      ) : null}
+
       {!isPatient && !isHuman && evidence ? (
         <div className="mt-3">
           <StatusBadge tone={evidenceTone(message.evidence_label)}>{evidence}</StatusBadge>
@@ -391,35 +427,39 @@ function MessageBubble({
             <Copy className="mr-1 h-3.5 w-3.5" aria-hidden="true" />
             {copyState === "copied" ? "Copied" : copyState === "failed" ? "Copy failed" : "Copy"}
           </Button>
-          <Button
-            variant="ghost"
-            size="small"
-            type="button"
-            className={cn(
-              feedback === "helpful" && "bg-teal/15 text-teal ring-1 ring-teal/30"
-            )}
-            aria-pressed={feedback === "helpful"}
-            onClick={() => onFeedback("helpful")}
-          >
-            <ThumbsUp className="mr-1 h-3.5 w-3.5" aria-hidden="true" />
-            Helpful
-          </Button>
-          <Button
-            variant="ghost"
-            size="small"
-            type="button"
-            className={cn(
-              feedback === "not_helpful" && "bg-safety/10 text-safety ring-1 ring-safety/30"
-            )}
-            aria-pressed={feedback === "not_helpful"}
-            onClick={() => onFeedback("not_helpful")}
-          >
-            <ThumbsDown className="mr-1 h-3.5 w-3.5" aria-hidden="true" />
-            Not helpful
-          </Button>
+          {showFeedback ? (
+            <>
+              <Button
+                variant="ghost"
+                size="small"
+                type="button"
+                className={cn(
+                  feedback === "helpful" && "bg-teal/15 text-teal ring-1 ring-teal/30"
+                )}
+                aria-pressed={feedback === "helpful"}
+                onClick={() => onFeedback("helpful")}
+              >
+                <ThumbsUp className="mr-1 h-3.5 w-3.5" aria-hidden="true" />
+                Helpful
+              </Button>
+              <Button
+                variant="ghost"
+                size="small"
+                type="button"
+                className={cn(
+                  feedback === "not_helpful" && "bg-safety/10 text-safety ring-1 ring-safety/30"
+                )}
+                aria-pressed={feedback === "not_helpful"}
+                onClick={() => onFeedback("not_helpful")}
+              >
+                <ThumbsDown className="mr-1 h-3.5 w-3.5" aria-hidden="true" />
+                Not helpful
+              </Button>
+            </>
+          ) : null}
         </div>
       ) : null}
-      {feedback ? (
+      {feedback && showFeedback ? (
         <p className="mt-2 text-xs text-ink-muted" role="status" aria-live="polite">
           {feedback === "helpful"
             ? "Thanks — you marked this answer helpful."
@@ -449,6 +489,8 @@ export function ChatWorkspace() {
   const [serviceStatus, setServiceStatus] = useState<"checking" | "available" | "unavailable">(
     "checking"
   );
+  const [assistantStatus, setAssistantStatus] = useState<ServiceStatus | null>(null);
+  const [assistantStatusLoading, setAssistantStatusLoading] = useState(true);
   const [streamingMessageId, setStreamingMessageId] = useState<string | null>(null);
   const [isSending, setIsSending] = useState(false);
   const [latestSafety, setLatestSafety] = useState<SafetyOutcome | null>(null);
@@ -462,6 +504,8 @@ export function ChatWorkspace() {
   const banner = conversation ? handoffBanner(conversation.state) : null;
   const isHumanOwned = conversation?.state === "HUMAN_ACTIVE";
   const handoffAlreadyRequested = conversation ? handoffStates.has(conversation.state) : false;
+  const assistantReady = assistantStatus?.ready === true;
+  const composerBlockedForSetup = !isHumanOwned && !assistantReady;
 
   const loadConversation = useCallback(
     async (conversationId: string) => {
@@ -520,6 +564,25 @@ export function ChatWorkspace() {
           return;
         }
         setServiceStatus("unavailable");
+      });
+
+    void apiRequest<ServiceStatus>("/assistant/status", { accessToken })
+      .then((status) => {
+        if (active) {
+          setAssistantStatus(status);
+          setAssistantStatusLoading(false);
+        }
+      })
+      .catch(() => {
+        if (active) {
+          setAssistantStatus({
+            ready: false,
+            deployment_mode: null,
+            context_leaves_private_environment: false,
+            sensitive_data_policy: null
+          });
+          setAssistantStatusLoading(false);
+        }
       });
 
     return () => {
@@ -711,7 +774,7 @@ export function ChatWorkspace() {
   async function submitMessage(event: FormEvent<HTMLFormElement>) {
     event.preventDefault();
     const content = draft.trim();
-    if (!content || !accessToken || isSending || isReadOnly) {
+    if (!content || !accessToken || isSending || isReadOnly || composerBlockedForSetup) {
       return;
     }
 
@@ -915,8 +978,20 @@ export function ChatWorkspace() {
     if (isHumanOwned) {
       return "Send a message to the healthcare representative…";
     }
+    if (assistantStatusLoading) {
+      return "Checking whether the assistant is ready…";
+    }
+    if (!assistantReady) {
+      return "The assistant is not ready yet. Ask an administrator to complete provider setup, or talk to a representative.";
+    }
     return "Ask a question about the approved knowledge base…";
-  }, [isHumanOwned, isReadOnly, selectedKnowledgeBase]);
+  }, [
+    assistantReady,
+    assistantStatusLoading,
+    isHumanOwned,
+    isReadOnly,
+    selectedKnowledgeBase
+  ]);
 
   return (
     <div className="flex min-h-[calc(100vh-9rem)] flex-col gap-4 lg:flex-row lg:gap-5">
@@ -984,6 +1059,21 @@ export function ChatWorkspace() {
               </StatusBadge>
               <StatusBadge
                 tone={
+                  assistantStatusLoading
+                    ? "warning"
+                    : assistantReady
+                      ? "positive"
+                      : "danger"
+                }
+              >
+                {assistantStatusLoading
+                  ? "Assistant checking"
+                  : assistantReady
+                    ? "Assistant ready"
+                    : "Assistant not ready"}
+              </StatusBadge>
+              <StatusBadge
+                tone={
                   serviceStatus === "available"
                     ? "positive"
                     : serviceStatus === "unavailable"
@@ -1029,6 +1119,13 @@ export function ChatWorkspace() {
             </p>
           ) : null}
         </header>
+
+        {composerBlockedForSetup && !assistantStatusLoading ? (
+          <div className="cura-alert-warning shrink-0 border-b px-4 py-3 text-sm leading-6 sm:px-5" role="status">
+            The AI assistant is not ready to answer questions. An administrator still needs to
+            complete provider setup. You can still talk to a representative.
+          </div>
+        ) : null}
 
         {banner ? (
           <div
@@ -1103,7 +1200,7 @@ export function ChatWorkspace() {
             onChange={(event) => setDraft(event.target.value)}
             onKeyDown={handleComposerKeyDown}
             placeholder={composerPlaceholder}
-            disabled={isReadOnly || isSending || !selectedKnowledgeBase}
+            disabled={isReadOnly || isSending || !selectedKnowledgeBase || composerBlockedForSetup}
             maxLength={12_000}
             required
           />
@@ -1134,7 +1231,13 @@ export function ChatWorkspace() {
               ) : null}
               <Button
                 type="submit"
-                disabled={!draft.trim() || !selectedKnowledgeBase || isReadOnly || isSending}
+                disabled={
+                  !draft.trim() ||
+                  !selectedKnowledgeBase ||
+                  isReadOnly ||
+                  isSending ||
+                  composerBlockedForSetup
+                }
               >
                 <Send className="mr-2 h-4 w-4" aria-hidden="true" />
                 Send

@@ -106,7 +106,9 @@ identity solution.
    connection, discover/validate a model, assign generation and embedding
    profiles, and activate the runtime configuration. The privacy review must
    explicitly allow any healthcare context that would leave the private
-   environment.
+   environment. Until a runtime is activated, API startup logs
+   `assistant.runtime_not_ready`, Admin home shows a setup banner, and patient
+   chat blocks knowledge questions with an **Assistant not ready** status.
 3. Open **Admin → Knowledge base**, create a space, upload one or more
    synthetic files from evaluation/knowledge_base/, wait for them to become
    ready, then publish the space. Inspect extracted chunks or use the

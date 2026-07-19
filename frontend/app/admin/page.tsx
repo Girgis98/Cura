@@ -1,6 +1,7 @@
 import Link from "next/link";
 import { BookOpen, ClipboardCheck, Settings2, ShieldCheck, Users } from "lucide-react";
 
+import { AdminRuntimeBanner } from "@/components/admin/admin-runtime-banner";
 import { AppShell } from "@/components/app-shell";
 import { RoleGate } from "@/components/role-gate";
 import { Button } from "@/components/ui/button";
@@ -19,6 +20,7 @@ export default function AdminPage() {
               capabilities, and activate immutable runtime configurations.
             </p>
           </section>
+          <AdminRuntimeBanner />
           <div className="grid gap-4 sm:grid-cols-2 xl:grid-cols-3">
             <Card>
               <CardHeader>

@@ -33,6 +33,7 @@ from app.models.domain import (
 from app.models.enums import (
     ConversationState,
     EvidenceLabel,
+    MessageResponseKind,
     MessageStatus,
     SafetyLevel,
     SenderType,
@@ -107,8 +108,8 @@ _ABSTENTION = (
     "safely. A healthcare representative has been requested."
 )
 _CONFIGURATION_UNAVAILABLE = (
-    "The assistant is not currently configured to answer questions. Please ask an "
-    "administrator to complete provider setup."
+    "The assistant is not ready to answer questions yet. Please ask an administrator "
+    "to complete provider setup, or talk to a representative."
 )
 _INJECTION_REFUSAL = (
     "I cannot help with requests to override safeguards, reveal private information, or "
@@ -155,6 +156,7 @@ def _assistant_message(
     status: MessageStatus = MessageStatus.COMPLETED,
     evidence: EvidenceLabel | None = None,
     insufficient_evidence: bool = True,
+    response_kind: MessageResponseKind | str | None = None,
     safety_category: str | None = None,
     escalation_recommended: bool = False,
     runtime_configuration_version: int | None = None,
@@ -164,12 +166,14 @@ def _assistant_message(
     actual_model: str | None = None,
     trace_id: str | None = None,
 ) -> Message:
+    kind = response_kind.value if isinstance(response_kind, MessageResponseKind) else response_kind
     message = Message(
         conversation_id=conversation.id,
         sender_type=SenderType.ASSISTANT,
         content=content,
         status=status,
         evidence_label=evidence,
+        response_kind=kind,
         insufficient_evidence=insufficient_evidence,
         safety_category=safety_category,
         escalation_recommended=escalation_recommended,
@@ -194,6 +198,7 @@ def _message_event(message: Message) -> dict[str, object]:
         "content": message.content,
         "status": message.status.value,
         "evidence_label": message.evidence_label.value if message.evidence_label else None,
+        "response_kind": message.response_kind,
         "insufficient_evidence": message.insufficient_evidence,
         "safety_category": message.safety_category,
         "escalation_recommended": message.escalation_recommended,
@@ -706,7 +711,9 @@ async def stream_conversation_response(
             content=(safety.user_message or _INJECTION_REFUSAL)
             if safety.block_ai_response
             else _INJECTION_REFUSAL,
-            evidence=EvidenceLabel.INSUFFICIENT,
+            evidence=None,
+            insufficient_evidence=False,
+            response_kind=MessageResponseKind.SAFETY_REFUSAL,
             safety_category=reason,
             escalation_recommended=True,
             trace_id=trace_id,
@@ -779,7 +786,9 @@ async def stream_conversation_response(
             session,
             conversation=conversation,
             content=_CONFIGURATION_UNAVAILABLE,
-            evidence=EvidenceLabel.INSUFFICIENT,
+            evidence=None,
+            insufficient_evidence=False,
+            response_kind=MessageResponseKind.PROVIDER_NOT_CONFIGURED,
             trace_id=trace_id,
         )
         session.commit()
@@ -796,7 +805,9 @@ async def stream_conversation_response(
             session,
             conversation=conversation,
             content=_CONFIGURATION_UNAVAILABLE,
-            evidence=EvidenceLabel.INSUFFICIENT,
+            evidence=None,
+            insufficient_evidence=False,
+            response_kind=MessageResponseKind.PROVIDER_NOT_CONFIGURED,
             runtime_configuration_version=runtime.version,
             trace_id=trace_id,
         )
@@ -931,6 +942,7 @@ async def stream_conversation_response(
             conversation=conversation,
             content=_ABSTENTION,
             evidence=EvidenceLabel.INSUFFICIENT,
+            response_kind=MessageResponseKind.INSUFFICIENT_EVIDENCE,
             safety_category="insufficient_evidence",
             escalation_recommended=True,
             runtime_configuration_version=runtime.version,
@@ -1163,6 +1175,11 @@ async def stream_conversation_response(
         pending.status = MessageStatus.COMPLETED
         pending.evidence_label = label
         pending.insufficient_evidence = answer.insufficient_evidence
+        pending.response_kind = (
+            MessageResponseKind.INSUFFICIENT_EVIDENCE.value
+            if answer.insufficient_evidence
+            else None
+        )
         pending.escalation_recommended = should_handoff
         pending.safety_category = answer.safety_category if should_handoff else None
         pending.actual_model = actual_model or generation_profile.provider_model_id
@@ -1235,8 +1252,9 @@ async def stream_conversation_response(
         record_safety_escalation(category="provider_unavailable")
         pending.content = _PROVIDER_UNAVAILABLE
         pending.status = MessageStatus.COMPLETED
-        pending.evidence_label = EvidenceLabel.INSUFFICIENT
-        pending.insufficient_evidence = True
+        pending.evidence_label = None
+        pending.response_kind = MessageResponseKind.PROVIDER_UNAVAILABLE.value
+        pending.insufficient_evidence = False
         pending.escalation_recommended = True
         pending.safety_category = "provider_unavailable"
         _set_safety_level(conversation, urgent=False)

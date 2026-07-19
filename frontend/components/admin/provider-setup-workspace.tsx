@@ -5,7 +5,6 @@ import {
   Activity,
   ArrowRight,
   CheckCircle2,
-  Circle,
   Cloud,
   Cpu,
   Database,
@@ -14,7 +13,6 @@ import {
   FlaskConical,
   Info,
   Layers3,
-  LockKeyhole,
   Plus,
   Power,
   RefreshCw,
@@ -182,6 +180,7 @@ export function ProviderSetupWorkspace() {
   const [localDiscoveryQuery, setLocalDiscoveryQuery] = useState("");
   const [localDiscoveryResults, setLocalDiscoveryResults] = useState<LocalProviderDiscoveryItem[]>([]);
   const [selectedLocalCandidate, setSelectedLocalCandidate] = useState<string | null>(null);
+  const [selectedLocalCandidateModelId, setSelectedLocalCandidateModelId] = useState<string | null>(null);
   const [pendingConnectionBaseUrl, setPendingConnectionBaseUrl] = useState<string | null>(null);
   const [pendingConnectionModelId, setPendingConnectionModelId] = useState<string | null>(null);
   const [profiles, setProfiles] = useState<ModelProfile[]>([]);
@@ -221,56 +220,20 @@ export function ProviderSetupWorkspace() {
     () => models.filter((model) => modelSupportsRole(model, profileRole)),
     [models, profileRole]
   );
-  const validatedModelCount = useMemo(
-    () => models.filter((model) => model.status === "validated").length,
-    [models]
-  );
-  const configuredRequiredRoleCount = (["generation", "embeddings"] as const).filter(
-    (role) => Boolean(runtimeProfileIds[role])
-  ).length;
-  const configuredOptionalRoleCount = (["reranking", "safety_classifier"] as const).filter(
-    (role) => Boolean(runtimeProfileIds[role])
-  ).length;
   const latestEmbeddingIndex = embeddingIndexes[0] ?? null;
+  const runtimeBlockers = [
+    !runtimeProfileIds.generation ? "Generation model is not assigned" : null,
+    !runtimeProfileIds.embeddings ? "Embedding model is not assigned" : null,
+    runtimeProfileIds.embeddings && !latestEmbeddingIndex
+      ? "Build an embedding index after assigning embeddings"
+      : null,
+    !runtimeAcknowledged ? "Privacy scope has not been approved for this release" : null
+  ].filter((item): item is string => Boolean(item));
+  const roleProfile = (role: ConfigurableProfileRole) => {
+    const profileId = runtimeProfileIds[role];
+    return profileId ? profiles.find((profile) => profile.id === profileId) ?? null : null;
+  };
   const selectingConnection = selectedConnection !== null && working === `select-${selectedConnection.id}`;
-  const readinessSteps = [
-    {
-      label: "Data boundary",
-      detail: `${titleize(draft.deployment_mode)} deployment selected`,
-      href: "#data-boundary",
-      complete: Boolean(draft.deployment_mode)
-    },
-    {
-      label: "Connection",
-      detail: selectedConnection
-        ? `${selectedConnection.name} · ${titleize(selectedConnection.status)}`
-        : "Select or save a provider connection",
-      href: "#provider-connection",
-      complete: Boolean(selectedConnection && selectedConnection.status === "valid")
-    },
-    {
-      label: "Models",
-      detail: selectedConnection
-        ? `${validatedModelCount} validated model${validatedModelCount === 1 ? "" : "s"}`
-        : "Discover models after saving a connection",
-      href: "#model-discovery",
-      complete: validatedModelCount > 0
-    },
-    {
-      label: "Roles",
-      detail: `${configuredRequiredRoleCount}/2 required · ${configuredOptionalRoleCount} optional configured`,
-      href: "#model-profiles",
-      complete: configuredRequiredRoleCount === 2
-    },
-    {
-      label: "Runtime",
-      detail: currentConfig
-        ? `Version ${currentConfig.version} is serving new requests`
-        : "Validate and activate when the roles are ready",
-      href: "#runtime-configuration",
-      complete: Boolean(currentConfig)
-    }
-  ];
 
   const loadConnections = useCallback(async () => {
     if (!accessToken) {
@@ -374,6 +337,7 @@ export function ProviderSetupWorkspace() {
     if (!selectedProvider) {
       return;
     }
+    const candidateModelId = pendingConnectionModelId ?? selectedLocalCandidateModelId;
     setDraft((current) => ({
       ...current,
       deployment_mode: selectedProvider.deployment_modes.includes(current.deployment_mode)
@@ -385,8 +349,8 @@ export function ProviderSetupWorkspace() {
           field.key,
           field.key === "base_url" && pendingConnectionBaseUrl
             ? pendingConnectionBaseUrl
-            : field.key === "model_id" && pendingConnectionModelId
-              ? pendingConnectionModelId
+            : field.key === "model_id" && candidateModelId
+              ? candidateModelId
             : field.default_value === null || field.default_value === undefined
               ? ""
               : String(field.default_value)
@@ -399,7 +363,7 @@ export function ProviderSetupWorkspace() {
     if (pendingConnectionModelId) {
       setPendingConnectionModelId(null);
     }
-  }, [pendingConnectionBaseUrl, pendingConnectionModelId, selectedProvider]);
+  }, [pendingConnectionBaseUrl, pendingConnectionModelId, selectedLocalCandidateModelId, selectedProvider]);
 
   useEffect(() => {
     if (availableProfileRoles.length > 0 && !availableProfileRoles.includes(profileRole)) {
@@ -413,7 +377,15 @@ export function ProviderSetupWorkspace() {
     }
   }, [profileModelId, roleModels]);
 
+  function clearLocalCandidate() {
+    setSelectedLocalCandidate(null);
+    setSelectedLocalCandidateModelId(null);
+    setPendingConnectionBaseUrl(null);
+    setPendingConnectionModelId(null);
+  }
+
   function changeConnectionDeploymentMode(mode: DeploymentMode) {
+    clearLocalCandidate();
     setDraft((current) => ({ ...current, deployment_mode: mode }));
     setRuntimeMode(mode);
     setSelectedProviderType((current) => {
@@ -481,6 +453,7 @@ export function ProviderSetupWorkspace() {
     connectionSelectionRequest.current = requestId;
     setWorking(`select-${connection.id}`);
     setSelectedConnection(connection);
+    clearLocalCandidate();
     setModels([]);
     setProfileModelId("");
     setError(null);
@@ -710,6 +683,7 @@ export function ProviderSetupWorkspace() {
 
   function configureLocalCandidate(item: LocalProviderDiscoveryItem, modelId: string) {
     setSelectedLocalCandidate(`${item.provider_type}:${modelId}`);
+    setSelectedLocalCandidateModelId(modelId);
     setPendingConnectionBaseUrl(item.base_url);
     setPendingConnectionModelId(item.provider_type === "hugging_face_local" ? modelId : null);
     setSelectedProviderType(item.provider_type);
@@ -717,6 +691,7 @@ export function ProviderSetupWorkspace() {
     setModels([]);
     setProfileModelId("");
     setProfileRole(localDiscoveryRole);
+    setProfileName(`${titleize(localDiscoveryRole)} · ${modelId}`);
     if (item.provider_type === "ollama") {
       // Catalog search returns a candidate only; pulling remains an explicit
       // admin action through the running Ollama API.
@@ -989,101 +964,113 @@ export function ProviderSetupWorkspace() {
             {currentConfig ? `Serving v${currentConfig.version}` : "Setup required"}
           </StatusBadge>
         </div>
-        <h1 className="cura-title mt-2">Set up Cura’s AI runtime</h1>
+        <h1 className="cura-title mt-2">Configure Cura’s AI runtime</h1>
         <p className="cura-lede mt-3">
-          Choose where data should run, connect the model services you need, then release
-          one validated configuration. Work left incomplete stays a draft; patient traffic
-          continues using the current version until you activate a new one.
+          Choose one model for each job, validate the services, and publish one release.
+          Draft changes never interrupt the version currently serving patients.
         </p>
       </div>
 
-      <div className="grid gap-4 xl:grid-cols-[minmax(0,1.45fr)_minmax(19rem,0.75fr)]">
-        <Card id="data-boundary" className="overflow-hidden border-teal/25 bg-gradient-to-br from-teal/10 via-surface to-surface">
-          <CardContent className="p-5 sm:p-6">
-            <div className="flex flex-wrap items-start justify-between gap-4">
-              <div className="max-w-2xl">
-                <p className="cura-eyebrow">Step 1 · Data boundary</p>
-                <h2 className="mt-1 text-xl font-bold text-ink">Choose where patient data runs</h2>
-                <p className="mt-2 text-sm leading-6 text-ink-muted">
-                  This choice filters the provider catalog and sets the privacy conversation.
-                  It does not start containers or silently switch providers.
-                </p>
-              </div>
-              <LockKeyhole className="h-6 w-6 text-teal" aria-hidden="true" />
+      <Card id="runtime-overview" className="border-teal/25 bg-gradient-to-br from-teal/10 via-surface to-surface">
+        <CardContent className="p-5 sm:p-6">
+          <div className="flex flex-wrap items-start justify-between gap-4">
+            <div>
+              <p className="cura-eyebrow">Runtime overview</p>
+              <h2 className="mt-1 text-xl font-bold text-ink">Assign the three model roles</h2>
+              <p className="mt-2 max-w-3xl text-sm leading-6 text-ink-muted">
+                Generation and embeddings are required. Reranking is optional and can be disabled
+                without deleting its saved profile. Each card below is the current release draft.
+              </p>
             </div>
-            <div className="mt-5 grid gap-3 md:grid-cols-3">
-              {deploymentIntents.map((intent) => {
-                const Icon = intent.icon;
-                const selected = draft.deployment_mode === intent.mode;
-                return (
-                  <button
-                    key={intent.mode}
-                    type="button"
-                    aria-pressed={selected}
-                    onClick={() => changeConnectionDeploymentMode(intent.mode)}
-                    className={cn(
-                      "group rounded-xl border p-4 text-left transition hover:-translate-y-0.5 hover:border-teal/50 hover:shadow-sm",
-                      selected
-                        ? "border-teal bg-teal/10 shadow-[0_0_0_1px_rgba(20,184,166,0.2)]"
-                        : "border-line/30 bg-surface/60"
-                    )}
-                  >
-                    <div className="flex items-start justify-between gap-3">
-                      <span className={cn("grid h-9 w-9 place-items-center rounded-lg", selected ? "bg-teal text-white" : "bg-mist text-teal")}>
-                        <Icon className="h-4 w-4" aria-hidden="true" />
-                      </span>
-                      {selected ? <CheckCircle2 className="h-4 w-4 text-teal" aria-hidden="true" /> : null}
+            <ServerCog className="h-6 w-6 text-teal" aria-hidden="true" />
+          </div>
+          <div className="mt-5 grid gap-3 lg:grid-cols-3">
+            {configurableProfileRoles.map((role) => {
+              const profile = roleProfile(role);
+              const required = role !== "reranking";
+              const ready = Boolean(profile?.is_enabled);
+              return (
+                <div key={role} className={cn("rounded-xl border p-4", ready ? "border-teal/40 bg-teal/5" : "border-line/25 bg-surface/70")}>
+                  <div className="flex items-start justify-between gap-3">
+                    <div>
+                      <p className="text-sm font-bold text-ink">{titleize(role)}{required ? " · required" : " · optional"}</p>
+                      <p className="mt-1 text-xs leading-5 text-ink-muted">{roleDescriptions[role]}</p>
                     </div>
-                    <p className="mt-3 text-sm font-bold text-ink">{intent.label}</p>
-                    <p className="mt-1 text-xs leading-5 text-ink-muted">{intent.description}</p>
-                    <p className="mt-3 text-[0.68rem] font-semibold uppercase tracking-wide text-teal">{intent.detail}</p>
-                  </button>
-                );
-              })}
+                    <StatusBadge tone={ready ? "positive" : role === "reranking" ? "neutral" : "warning"}>
+                      {ready ? "Ready" : role === "reranking" ? "Off" : "Needs setup"}
+                    </StatusBadge>
+                  </div>
+                  <p className="mt-3 min-h-10 text-xs text-ink-muted">
+                    {profile ? `${profile.name} · ${profile.provider_model_id}` : "No enabled profile assigned"}
+                  </p>
+                  <Button
+                    type="button"
+                    size="small"
+                    variant="secondary"
+                    className="mt-3"
+                    onClick={() => {
+                      setProfileRole(role);
+                      setLocalDiscoveryRole(role);
+                      document.getElementById("model-profiles")?.scrollIntoView({ behavior: "smooth", block: "start" });
+                    }}
+                  >
+                    {profile ? "Change model" : "Configure role"}
+                    <ArrowRight className="ml-1.5 h-3.5 w-3.5" aria-hidden="true" />
+                  </Button>
+                </div>
+              );
+            })}
+          </div>
+          <div className="mt-4 grid gap-3 md:grid-cols-[minmax(0,1fr)_minmax(16rem,0.65fr)]">
+            <div className={cn("rounded-lg border p-3 text-sm", runtimeBlockers.length === 0 ? "border-teal/30 bg-teal/5" : "border-amber-500/30 bg-amber-500/10")}>
+              <p className="font-semibold text-ink">{runtimeBlockers.length === 0 ? "Ready to validate" : `${runtimeBlockers.length} item${runtimeBlockers.length === 1 ? "" : "s"} blocking validation`}</p>
+              {runtimeBlockers.length > 0 ? <ul className="mt-1 list-disc space-y-1 pl-4 text-xs text-ink-muted">{runtimeBlockers.map((blocker) => <li key={blocker}>{blocker}</li>)}</ul> : <p className="mt-1 text-xs text-ink-muted">Validate the draft, then activate it as a new immutable version.</p>}
             </div>
-          </CardContent>
-        </Card>
+            <div className="rounded-lg border border-line/20 bg-mist/60 p-3 text-xs text-ink-muted">
+              <p className="font-semibold text-ink">Current traffic</p>
+              <p className="mt-1">{currentConfig ? `Version ${currentConfig.version} · ${titleize(currentConfig.deployment_mode)}` : "No runtime version is active"}</p>
+              {latestEmbeddingIndex ? <p className="mt-1">Embedding index v{latestEmbeddingIndex.version} · {latestEmbeddingIndex.status}</p> : null}
+            </div>
+          </div>
+        </CardContent>
+      </Card>
 
-        <Card>
-          <CardContent className="p-5 sm:p-6">
-            <div className="flex items-start justify-between gap-3">
-              <div>
-                <p className="cura-eyebrow">Release checklist</p>
-                <h2 className="mt-1 text-xl font-bold text-ink">What is ready now?</h2>
-              </div>
-              <ServerCog className="h-6 w-6 text-teal" aria-hidden="true" />
-            </div>
-            <div className="mt-4 space-y-2">
-              {readinessSteps.map((step, index) => (
-                <a
-                  key={step.label}
-                  href={step.href}
-                  className="flex items-center gap-3 rounded-lg px-2 py-2 transition hover:bg-mist"
-                >
-                  {step.complete ? (
-                    <CheckCircle2 className="h-4 w-4 shrink-0 text-teal" aria-hidden="true" />
-                  ) : (
-                    <Circle className="h-4 w-4 shrink-0 text-ink-soft" aria-hidden="true" />
-                  )}
-                  <span className="min-w-0 flex-1">
-                    <span className="block text-sm font-semibold text-ink">{index + 1}. {step.label}</span>
-                    <span className="block truncate text-xs text-ink-muted">{step.detail}</span>
-                  </span>
-                  <ArrowRight className="h-3.5 w-3.5 shrink-0 text-ink-soft" aria-hidden="true" />
-                </a>
-              ))}
-            </div>
-            <div className="mt-4 flex items-start gap-2 rounded-lg border border-line/20 bg-mist/60 p-3 text-xs text-ink-muted">
-              <Database className="mt-0.5 h-3.5 w-3.5 shrink-0 text-teal" aria-hidden="true" />
-              <span>
-                {latestEmbeddingIndex
-                  ? `Embedding index v${latestEmbeddingIndex.version} is ${latestEmbeddingIndex.status}.`
-                  : "No embedding index exists yet; build one after assigning the embeddings role."}
-              </span>
-            </div>
-          </CardContent>
-        </Card>
-      </div>
+      <details id="data-boundary" className="group rounded-xl border border-line/20 bg-surface/70">
+        <summary className="flex cursor-pointer list-none items-center justify-between gap-3 px-5 py-4 [&::-webkit-details-marker]:hidden">
+          <span>
+            <span className="block cura-eyebrow">Step 1 · Data boundary</span>
+            <span className="mt-1 block text-lg font-bold text-ink">Where should patient data run?</span>
+            <span className="mt-1 block text-sm text-ink-muted">This filters the provider catalog. It does not start containers or silently switch providers.</span>
+          </span>
+          <span className="text-xs text-ink-muted transition group-open:rotate-180">⌄</span>
+        </summary>
+        <div className="grid gap-3 border-t border-line/15 p-5 md:grid-cols-3">
+          {deploymentIntents.map((intent) => {
+            const Icon = intent.icon;
+            const selected = draft.deployment_mode === intent.mode;
+            return (
+              <button
+                key={intent.mode}
+                type="button"
+                aria-pressed={selected}
+                onClick={() => changeConnectionDeploymentMode(intent.mode)}
+                className={cn(
+                  "group rounded-xl border p-4 text-left transition hover:-translate-y-0.5 hover:border-teal/50 hover:shadow-sm",
+                  selected ? "border-teal bg-teal/10 shadow-[0_0_0_1px_rgba(20,184,166,0.2)]" : "border-line/30 bg-surface/60"
+                )}
+              >
+                <div className="flex items-start justify-between gap-3">
+                  <span className={cn("grid h-9 w-9 place-items-center rounded-lg", selected ? "bg-teal text-white" : "bg-mist text-teal")}><Icon className="h-4 w-4" aria-hidden="true" /></span>
+                  {selected ? <CheckCircle2 className="h-4 w-4 text-teal" aria-hidden="true" /> : null}
+                </div>
+                <p className="mt-3 text-sm font-bold text-ink">{intent.label}</p>
+                <p className="mt-1 text-xs leading-5 text-ink-muted">{intent.description}</p>
+                <p className="mt-3 text-[0.68rem] font-semibold uppercase tracking-wide text-teal">{intent.detail}</p>
+              </button>
+            );
+          })}
+        </div>
+      </details>
 
       <details className="group rounded-xl border border-line/20 bg-surface/70">
         <summary className="flex cursor-pointer list-none items-center justify-between gap-3 px-5 py-4 text-sm font-semibold text-ink [&::-webkit-details-marker]:hidden">
@@ -1114,8 +1101,8 @@ export function ProviderSetupWorkspace() {
           <Card id="provider-connection">
             <CardHeader>
               <p className="cura-eyebrow">Step 2 · Connection</p>
-              <h2 className="text-lg font-bold">Add a provider connection</h2>
-              <p className="mt-1 text-sm text-ink-muted">This form creates a new service connection. Select an existing service below to manage its models.</p>
+              <h2 className="text-lg font-bold">Save a provider connection</h2>
+              <p className="mt-1 text-sm text-ink-muted">Use this form for a new service. Existing services appear below and can be selected for discovery and role assignment.</p>
             </CardHeader>
             <CardContent>
               {loading ? <p className="text-sm text-ink-muted">Loading provider catalog…</p> : null}
@@ -1139,7 +1126,10 @@ export function ProviderSetupWorkspace() {
                       <select
                         className="cura-field"
                         value={selectedProviderType}
-                        onChange={(event) => setSelectedProviderType(event.target.value)}
+                        onChange={(event) => {
+                          clearLocalCandidate();
+                          setSelectedProviderType(event.target.value);
+                        }}
                       >
                         {providersForDraftMode.map((provider) => (
                           <option key={provider.provider_type} value={provider.provider_type}>{provider.display_name}</option>
@@ -1328,7 +1318,7 @@ export function ProviderSetupWorkspace() {
                     <p className="cura-eyebrow">Step 3 · Models</p>
                     <h2 className="text-lg font-bold">Find and validate models</h2>
                 </div>
-                {selectedConnection ? <StatusBadge tone={selectingConnection ? "warning" : "info"}>{selectingConnection ? "Loading models" : "Connection selected"}</StatusBadge> : <StatusBadge tone="warning">Select a connection</StatusBadge>}
+                {selectedConnection ? <StatusBadge tone={selectingConnection ? "warning" : "info"}>{selectingConnection ? "Loading models" : "Connection selected"}</StatusBadge> : selectedLocalCandidate ? <StatusBadge tone="warning">Candidate not saved</StatusBadge> : <StatusBadge tone="warning">Select a connection</StatusBadge>}
               </div>
             </CardHeader>
             <CardContent className="space-y-3">
@@ -1343,6 +1333,12 @@ export function ProviderSetupWorkspace() {
                     <RefreshCw className="mr-1.5 h-3.5 w-3.5" aria-hidden="true" />
                     {selectingConnection ? "Loading saved models…" : working === "discover" ? "Discovering…" : "Discover on this connection"}
                   </Button>
+                </div>
+              ) : selectedLocalCandidate ? (
+                <div className="rounded-xl border border-teal/30 bg-teal/5 p-4 text-sm text-ink-muted">
+                  <p className="font-semibold text-ink">Candidate selected: {selectedLocalCandidateModelId ?? selectedLocalCandidate}</p>
+                  <p className="mt-1 leading-5">This is not a connection yet. Save the pre-filled connection in Step 2, then select it here to discover and validate the model. Only validated models can be assigned to a role.</p>
+                  <a className="mt-2 inline-flex font-semibold text-teal underline" href="#provider-connection">Save this candidate as a connection <ArrowRight className="ml-1 h-3.5 w-3.5" aria-hidden="true" /></a>
                 </div>
               ) : (
                 <div className="rounded-xl border border-amber-500/30 bg-amber-500/10 p-4 text-sm text-ink-muted">
@@ -1370,7 +1366,7 @@ export function ProviderSetupWorkspace() {
                     onChange={(event) => {
                       setLocalDiscoverySource(event.target.value as "catalog" | "runtime");
                       setLocalDiscoveryResults([]);
-                      setSelectedLocalCandidate(null);
+                      clearLocalCandidate();
                     }}
                   >
                     <option value="catalog">Public catalogs</option>
@@ -1384,7 +1380,7 @@ export function ProviderSetupWorkspace() {
                     onChange={(event) => {
                       setLocalDiscoveryFramework(event.target.value as typeof localDiscoveryFramework);
                       setLocalDiscoveryResults([]);
-                      setSelectedLocalCandidate(null);
+                      clearLocalCandidate();
                     }}
                   >
                     <option value="all">All frameworks</option>
@@ -1403,7 +1399,7 @@ export function ProviderSetupWorkspace() {
                       setLocalDiscoveryRole(role);
                       setProfileRole(role);
                       setLocalDiscoveryResults([]);
-                      setSelectedLocalCandidate(null);
+                      clearLocalCandidate();
                     }}
                   >
                     {configurableProfileRoles.map((role) => <option key={role} value={role}>{titleize(role)} model</option>)}
@@ -1531,7 +1527,7 @@ export function ProviderSetupWorkspace() {
                         setProfileRole(role);
                         setLocalDiscoveryRole(role);
                         setLocalDiscoveryResults([]);
-                        setSelectedLocalCandidate(null);
+                        clearLocalCandidate();
                       }}
                       className={cn(
                         "rounded-lg border px-3 py-2 text-left text-sm transition",
@@ -1555,7 +1551,7 @@ export function ProviderSetupWorkspace() {
                 </label>
                 <div className="rounded-lg bg-mist p-3 text-sm text-ink-muted">
                   <p className="font-semibold text-ink">Selected connection</p>
-                  <p className="mt-1">{selectedConnection ? `${selectedConnection.name} · ${selectedConnection.provider_type}` : "Select a saved connection in Provider inventory."}</p>
+                  <p className="mt-1">{selectedConnection ? `${selectedConnection.name} · ${selectedConnection.provider_type}` : selectedLocalCandidate ? `Candidate ${selectedLocalCandidateModelId ?? "selected"} is ready to save in Step 2.` : "Select a saved connection in Provider inventory."}</p>
                 </div>
                 <label className="block space-y-1.5 text-sm font-medium text-ink md:col-span-2">
                   Validated {titleize(profileRole)} model

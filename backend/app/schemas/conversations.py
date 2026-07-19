@@ -61,6 +61,7 @@ class MessagePublic(BaseModel):
     status: str
     citations: list[CitationPublic] = Field(default_factory=list)
     evidence_label: str | None = None
+    response_kind: str | None = None
     insufficient_evidence: bool = False
     safety: SafetyOutcomePublic | None = None
     provider: str | None = None

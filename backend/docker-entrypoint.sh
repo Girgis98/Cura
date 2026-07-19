@@ -10,4 +10,5 @@ if [ "$#" -gt 0 ]; then
 fi
 
 /app/.venv/bin/python -m app.cli seed-demo-users
+/app/.venv/bin/python -m app.cli warn-runtime-status
 exec /app/.venv/bin/uvicorn app.main:app --host 0.0.0.0 --port 8000 --no-access-log

@@ -38,6 +38,19 @@ class EvidenceLabel(StrEnum):
     INSUFFICIENT = "insufficient"
 
 
+class MessageResponseKind(StrEnum):
+    """Classifies non-answer assistant replies for UI treatment.
+
+    Evidence labels remain reserved for grounded retrieval outcomes. System
+    blocks such as missing provider setup must not reuse ``insufficient``.
+    """
+
+    PROVIDER_NOT_CONFIGURED = "provider_not_configured"
+    PROVIDER_UNAVAILABLE = "provider_unavailable"
+    SAFETY_REFUSAL = "safety_refusal"
+    INSUFFICIENT_EVIDENCE = "insufficient_evidence"
+
+
 class SafetyLevel(StrEnum):
     NORMAL = "normal"
     ELEVATED = "elevated"

@@ -20,6 +20,7 @@ All API routes below are rooted at `/api/v1` and require a bearer token unless n
 | Group | Principal | Selected routes |
 | --- | --- | --- |
 | Authentication | anonymous | `POST /auth/login`, `GET /auth/me` |
+| Assistant readiness | authenticated | `GET /assistant/status` (patient-safe ready/privacy flags for chat UI) |
 | Patient conversations | patient | `GET/POST /conversations` (POST requires `knowledge_base_id`), `GET /conversations/{id}`, `GET /conversations/{id}/messages`, `POST /conversations/{id}/messages`, `POST /conversations/{id}/stop` |
 | Handoff | patient/agent/admin | `POST /conversations/{id}/handoff/request`, `GET /agent/queue`, `GET /agent/active`, and scoped agent claim/reply/note/return/close routes |
 | Staff spaces | admin/moderator | `GET/POST/PATCH /knowledge-bases`, publish/archive routes, memberships, `POST /documents` (shared ingested document library), `POST /documents/{id}/assign`, `POST /documents/{id}/unassign`, document management, and `POST /retrieval/test` |

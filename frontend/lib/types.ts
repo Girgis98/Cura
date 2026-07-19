@@ -38,6 +38,7 @@ export type {
   ConversationWithEventResponse,
   EvidenceLabel,
   HandoffEvent,
+  MessageResponseKind,
   MessageSenderType,
   MessageStatus,
   SafetyOutcome

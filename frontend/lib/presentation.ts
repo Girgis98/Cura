@@ -1,4 +1,8 @@
-import type { ConversationState, EvidenceLabel } from "@/lib/contracts/conversations";
+import type {
+  ConversationState,
+  EvidenceLabel,
+  MessageResponseKind
+} from "@/lib/contracts/conversations";
 import type { IsoDateTime } from "@/lib/contracts/common";
 
 const dateTimeFormatter = new Intl.DateTimeFormat("en", {
@@ -36,4 +40,26 @@ export function evidenceLabelText(label: EvidenceLabel | null): string | null {
     return null;
   }
   return `${label[0].toUpperCase()}${label.slice(1)} evidence`;
+}
+
+export function responseKindLabel(kind: MessageResponseKind | null): string | null {
+  if (!kind) {
+    return null;
+  }
+  const labels: Record<MessageResponseKind, string> = {
+    provider_not_configured: "Setup required",
+    provider_unavailable: "Provider unavailable",
+    safety_refusal: "Safety review",
+    insufficient_evidence: "Insufficient evidence"
+  };
+  return labels[kind];
+}
+
+export function isSystemBlockResponse(kind: MessageResponseKind | null | undefined): boolean {
+  return (
+    kind === "provider_not_configured" ||
+    kind === "provider_unavailable" ||
+    kind === "safety_refusal" ||
+    kind === "insufficient_evidence"
+  );
 }

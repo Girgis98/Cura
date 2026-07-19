@@ -267,6 +267,7 @@ class Message(Base):
     evidence_label: Mapped[EvidenceLabel | None] = mapped_column(
         SqlEnum(EvidenceLabel, name="evidence_label", values_callable=_enum_values), nullable=True
     )
+    response_kind: Mapped[str | None] = mapped_column(String(80), nullable=True)
     safety_category: Mapped[str | None] = mapped_column(String(80), nullable=True)
     insufficient_evidence: Mapped[bool] = mapped_column(Boolean, nullable=False, default=False)
     escalation_recommended: Mapped[bool] = mapped_column(Boolean, nullable=False, default=False)

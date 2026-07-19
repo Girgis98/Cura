@@ -11,6 +11,11 @@ export type ConversationState =
 export type MessageSenderType = "patient" | "assistant" | "agent" | "system";
 export type MessageStatus = "pending" | "streaming" | "completed" | "cancelled" | "failed";
 export type EvidenceLabel = "strong" | "limited" | "insufficient";
+export type MessageResponseKind =
+  | "provider_not_configured"
+  | "provider_unavailable"
+  | "safety_refusal"
+  | "insufficient_evidence";
 
 export interface ConversationAgent {
   id: string;
@@ -60,6 +65,7 @@ export interface ConversationMessage {
   status: MessageStatus;
   citations: Citation[];
   evidence_label: EvidenceLabel | null;
+  response_kind: MessageResponseKind | null;
   insufficient_evidence: boolean;
   safety: SafetyOutcome | null;
   provider: string | null;
@@ -121,6 +127,7 @@ export interface ChatStreamMessage {
   content: string;
   status: MessageStatus;
   evidence_label: EvidenceLabel | null;
+  response_kind: MessageResponseKind | null;
   insufficient_evidence: boolean;
   safety_category: string | null;
   escalation_recommended: boolean;

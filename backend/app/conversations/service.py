@@ -157,6 +157,7 @@ def message_public(session: Session, message: Message) -> MessagePublic:
         status=message.status.value,
         citations=public_citations,
         evidence_label=message.evidence_label.value if message.evidence_label else None,
+        response_kind=message.response_kind,
         insufficient_evidence=message.insufficient_evidence,
         safety=safety,
         provider=message.provider,

@@ -1,5 +1,6 @@
 "use client";
 
+import Link from "next/link";
 import { FormEvent, useCallback, useEffect, useMemo, useState } from "react";
 import { CheckCircle2, ClipboardPenLine, LockKeyhole, Send, UserCheck, XCircle } from "lucide-react";
 
@@ -10,7 +11,12 @@ import { EmptyState } from "@/components/ui/empty-state";
 import { StatusBadge } from "@/components/ui/status-badge";
 import { Textarea } from "@/components/ui/textarea";
 import { apiRequest, isApiError } from "@/lib/api";
-import { conversationStateLabel, evidenceLabelText, formatDateTime } from "@/lib/presentation";
+import {
+  conversationStateLabel,
+  evidenceLabelText,
+  formatDateTime,
+  responseKindLabel
+} from "@/lib/presentation";
 import type {
   AgentQueueItem,
   AgentQueueResponse,
@@ -72,6 +78,7 @@ export function AgentConsole() {
   const [error, setError] = useState<string | null>(null);
 
   const accessToken = session?.accessToken;
+  const canOpenProviderSetup = session?.user.role === "admin";
 
   const loadWork = useCallback(async () => {
     if (!accessToken) {
@@ -339,7 +346,22 @@ export function AgentConsole() {
                       <time className="text-xs text-ink-soft">{formatDateTime(message.created_at)}</time>
                     </div>
                     <p className="mt-2 whitespace-pre-wrap leading-6 text-ink">{message.content}</p>
-                    {evidenceLabelText(message.evidence_label) ? (
+                    {responseKindLabel(message.response_kind) ? (
+                      <div className="mt-2 space-y-2">
+                        <p className="text-xs font-semibold text-ink-muted">
+                          {responseKindLabel(message.response_kind)}
+                        </p>
+                        {message.response_kind === "provider_not_configured" && canOpenProviderSetup ? (
+                          <Button asChild variant="secondary" size="small">
+                            <Link href="/admin/setup/providers">Open provider setup</Link>
+                          </Button>
+                        ) : message.response_kind === "provider_not_configured" ? (
+                          <p className="text-xs text-ink-muted">
+                            Ask an administrator to complete provider setup.
+                          </p>
+                        ) : null}
+                      </div>
+                    ) : evidenceLabelText(message.evidence_label) ? (
                       <p className="mt-2 text-xs font-semibold text-ink-muted">
                         {evidenceLabelText(message.evidence_label)}
                       </p>

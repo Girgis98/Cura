@@ -39,6 +39,7 @@ _AUTHENTICATED = frozenset(UserRole)
 PROTECTED_ROUTES = (
     # Authentication and patient conversation boundaries.
     ProtectedRoute("GET", "/api/v1/auth/me", _AUTHENTICATED),
+    ProtectedRoute("GET", "/api/v1/assistant/status", _AUTHENTICATED),
     ProtectedRoute("GET", "/api/v1/conversations", _PATIENT),
     ProtectedRoute("POST", "/api/v1/conversations", _PATIENT),
     ProtectedRoute("GET", "/api/v1/conversations/conversation-rbac", _PATIENT),

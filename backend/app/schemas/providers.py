@@ -251,6 +251,15 @@ class RuntimeConfigurationListResponse(BaseModel):
     items: list[RuntimeConfigurationPublic]
 
 
+class AssistantStatusResponse(BaseModel):
+    """Patient-safe readiness signal for chat UI (not full runtime detail)."""
+
+    ready: bool
+    deployment_mode: str | None = None
+    context_leaves_private_environment: bool = False
+    sensitive_data_policy: str | None = None
+
+
 class EmbeddingIndexRebuildRequest(BaseModel):
     embedding_profile_id: str
     dimensions: Annotated[int, Field(ge=1, le=16_384)]

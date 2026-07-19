@@ -8,7 +8,7 @@ from sqlalchemy import select
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.orm import Session
 
-from app.api.dependencies import require_roles
+from app.api.dependencies import get_current_user, require_roles
 from app.audit.service import record_audit_event
 from app.core.config import get_settings
 from app.db.session import get_db
@@ -51,12 +51,14 @@ from app.providers.service import (
     discover_models,
     is_zero_cost_model,
     normalize_connection_settings,
+    patient_facing_assistant_status,
     pull_ollama_model,
     rollback_runtime_configuration,
     validate_model,
     validate_runtime_configuration,
 )
 from app.schemas.providers import (
+    AssistantStatusResponse,
     EmbeddingIndexListResponse,
     EmbeddingIndexPublic,
     EmbeddingIndexRebuildRequest,
@@ -89,6 +91,7 @@ from app.schemas.providers import (
 router = APIRouter(tags=["provider administration"])
 _admin_only = require_roles(UserRole.ADMIN)
 AdminOnly = Annotated[User, Depends(_admin_only)]
+CurrentUser = Annotated[User, Depends(get_current_user)]
 DbSession = Annotated[Session, Depends(get_db)]
 
 
@@ -876,6 +879,17 @@ def delete_profile(profile_id: str, current_user: AdminOnly, session: DbSession)
         raise HTTPException(
             status_code=409, detail="The model profile is referenced by a configuration"
         ) from error
+
+
+@router.get("/assistant/status", response_model=AssistantStatusResponse)
+def read_assistant_status(
+    current_user: CurrentUser,
+    session: DbSession,
+) -> AssistantStatusResponse:
+    """Patient-safe readiness for chat; any authenticated principal may call it."""
+
+    del current_user
+    return patient_facing_assistant_status(session)
 
 
 @router.get("/runtime-configurations/current", response_model=RuntimeConfigurationResponse)

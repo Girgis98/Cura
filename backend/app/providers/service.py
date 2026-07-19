@@ -53,6 +53,7 @@ from app.providers.base import (
 from app.providers.policy import (
     AccessTier,
     DataUse,
+    ProviderPolicyViolation,
     ProviderUsagePolicy,
     SensitiveDataPolicy,
     assert_provider_permitted,
@@ -81,6 +82,7 @@ from app.providers.presentation import (
 )
 from app.providers.registry import DEFAULT_PROVIDER_REGISTRY, ProviderDescriptor
 from app.schemas.providers import (
+    AssistantStatusResponse,
     ModelProfileCreate,
     ProviderConnectionInput,
     RuntimeConfigurationInput,
@@ -756,6 +758,65 @@ def activate_runtime_configuration(
 def current_runtime_configuration(session: Session) -> RuntimeConfiguration | None:
     return session.scalar(
         select(RuntimeConfiguration).where(RuntimeConfiguration.is_active.is_(True))
+    )
+
+
+def patient_facing_assistant_status(session: Session) -> AssistantStatusResponse:
+    """Return whether patient chat can generate answers with the active runtime.
+
+    Exposes only readiness and privacy-safe fields — never connection secrets,
+    profile IDs, or catalog detail.
+    """
+
+    runtime = current_runtime_configuration(session)
+    if runtime is None or runtime.generation_profile_id is None:
+        return AssistantStatusResponse(ready=False)
+
+    profile = session.get(ModelProfile, runtime.generation_profile_id)
+    if profile is None or not profile.is_enabled:
+        return AssistantStatusResponse(
+            ready=False,
+            deployment_mode=runtime.deployment_mode.value,
+            context_leaves_private_environment=bool(
+                runtime.privacy_policy_json.get("context_leaves_private_environment", False)
+            ),
+        )
+
+    connection = session.get(ProviderConnection, profile.provider_connection_id)
+    if connection is None:
+        return AssistantStatusResponse(
+            ready=False,
+            deployment_mode=runtime.deployment_mode.value,
+            context_leaves_private_environment=bool(
+                runtime.privacy_policy_json.get("context_leaves_private_environment", False)
+            ),
+        )
+
+    usage_policy = ProviderUsagePolicy(
+        access_tier=connection.access_tier,
+        sensitive_data_policy=connection.sensitive_data_policy,
+        is_local_provider=connection.deployment_mode.value == "local",
+        allow_local_to_cloud_fallback=connection.allow_local_to_cloud_fallback,
+    )
+    try:
+        assert_provider_permitted(provider_policy=usage_policy, data_use=DataUse.PATIENT_FACING)
+    except ProviderPolicyViolation:
+        return AssistantStatusResponse(
+            ready=False,
+            deployment_mode=runtime.deployment_mode.value,
+            context_leaves_private_environment=bool(
+                runtime.privacy_policy_json.get("context_leaves_private_environment", False)
+            ),
+            sensitive_data_policy=connection.sensitive_data_policy.value,
+        )
+
+    return AssistantStatusResponse(
+        ready=True,
+        deployment_mode=runtime.deployment_mode.value,
+        context_leaves_private_environment=bool(
+            runtime.privacy_policy_json.get("context_leaves_private_environment", False)
+        ),
+        sensitive_data_policy=connection.sensitive_data_policy.value,
     )
 
 
