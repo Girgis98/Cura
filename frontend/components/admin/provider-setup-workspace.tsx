@@ -262,9 +262,13 @@ export function ProviderSetupWorkspace() {
     const response = await apiRequest<{ items: ProviderConnection[] }>("/provider-connections", {
       accessToken
     });
-    setConnections(response.items);
+    // The API excludes retired connections. Keep this defensive filter here
+    // as well so a stale response or an older backend cannot resurrect a
+    // connection that was just deleted.
+    const visibleConnections = response.items.filter((connection) => connection.status !== "disabled");
+    setConnections(visibleConnections);
     setSelectedConnection((current) =>
-      current ? response.items.find((connection) => connection.id === current.id) ?? null : current
+      current ? visibleConnections.find((connection) => connection.id === current.id) ?? null : current
     );
   }, [accessToken]);
 
@@ -879,6 +883,11 @@ export function ProviderSetupWorkspace() {
         setSelectedConnection(null);
         setModels([]);
       }
+      // Reload the authoritative inventory and profiles. Connections with
+      // historical runtime references are retired rather than hard-deleted,
+      // so this also verifies they stay out of the inventory after refresh.
+      await Promise.all([loadConnections(), loadProfiles(), loadRuntime()]);
+      setNotice(`${connection.name} was deleted and removed from the provider inventory.`);
     } catch (requestError) {
       setError(isApiError(requestError) ? requestError.message : "Unable to delete provider connection.");
     } finally {

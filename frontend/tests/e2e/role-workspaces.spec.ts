@@ -255,6 +255,7 @@ type ApiMockOptions = {
   requests?: object[];
   requestDetails?: Record<string, object>;
   documents?: object[];
+  providerConnections?: object[];
 };
 
 async function installApiMocks(page: Page, role: TestRole, options: ApiMockOptions = {}) {
@@ -263,6 +264,7 @@ async function installApiMocks(page: Page, role: TestRole, options: ApiMockOptio
   const spaces = options.spaces ?? [publishedKnowledgeBase];
   const requests = options.requests ?? [];
   const documents = options.documents ?? [];
+  let providerConnections = [...(options.providerConnections ?? [])];
 
   await page.route("**/api/v1/**", async (route) => {
     const request = route.request();
@@ -677,37 +679,46 @@ async function installApiMocks(page: Page, role: TestRole, options: ApiMockOptio
     if (pathname.endsWith("/provider-connections") && request.method() === "GET") {
       await route.fulfill({
         contentType: "application/json",
-        body: JSON.stringify({ items: [] })
+        body: JSON.stringify({ items: providerConnections })
       });
       return;
     }
 
     if (pathname.endsWith("/provider-connections") && request.method() === "POST") {
+      const connection = {
+        id: "connection-e2e",
+        name: "OpenRouter E2E",
+        provider_type: "openrouter",
+        deployment_mode: "cloud",
+        base_url: null,
+        connection_settings: {
+          application_title: "Cura e2e",
+          application_url: "https://e2e.example"
+        },
+        secret_hint: "••••e2e",
+        status: "valid",
+        sensitive_data_policy: "unreviewed",
+        access_tier: "unknown",
+        last_validated_at: null,
+        last_error_code: null,
+        created_at: "2026-01-01T00:00:00Z",
+        updated_at: "2026-01-01T00:00:00Z"
+      };
+      providerConnections = [...providerConnections, connection];
       await route.fulfill({
         status: 201,
         contentType: "application/json",
-        body: JSON.stringify({
-          connection: {
-            id: "connection-e2e",
-            name: "OpenRouter E2E",
-            provider_type: "openrouter",
-            deployment_mode: "cloud",
-            base_url: null,
-            connection_settings: {
-              application_title: "Cura e2e",
-              application_url: "https://e2e.example"
-            },
-            secret_hint: "••••e2e",
-            status: "valid",
-            sensitive_data_policy: "unreviewed",
-            access_tier: "unknown",
-            last_validated_at: null,
-            last_error_code: null,
-            created_at: "2026-01-01T00:00:00Z",
-            updated_at: "2026-01-01T00:00:00Z"
-          }
-        })
+        body: JSON.stringify({ connection })
       });
+      return;
+    }
+
+    const deleteConnectionMatch = pathname.match(/\/provider-connections\/([^/]+)$/);
+    if (deleteConnectionMatch && request.method() === "DELETE") {
+      providerConnections = providerConnections.filter(
+        (connection) => (connection as { id?: string }).id !== deleteConnectionMatch[1]
+      );
+      await route.fulfill({ status: 204, body: "" });
       return;
     }
 
@@ -1143,4 +1154,37 @@ test("admin can review provider persistence and an embedding-index lifecycle", a
   });
   expect(payload.connection_settings).not.toHaveProperty("api_key");
   await expect(page.getByText("Provider connection saved.", { exact: false })).toBeVisible();
+});
+
+test("admin sees a deleted provider connection disappear after refresh", async ({ page }) => {
+  const deletableConnection = {
+    id: "retirable-connection",
+    name: "Retirable provider",
+    provider_type: "openrouter",
+    deployment_mode: "cloud",
+    base_url: null,
+    connection_settings: {},
+    secret_hint: null,
+    status: "valid",
+    sensitive_data_policy: "unreviewed",
+    access_tier: "unknown",
+    last_validated_at: null,
+    last_error_code: null,
+    created_at: "2026-01-01T00:00:00Z",
+    updated_at: "2026-01-01T00:00:00Z"
+  };
+  await installApiMocks(page, "admin", { providerConnections: [deletableConnection] });
+  await signIn(page, "admin");
+  await page.getByRole("link", { name: "Open provider setup" }).click();
+
+  await expect(page.getByText("Retirable provider", { exact: true })).toBeVisible();
+  page.once("dialog", (dialog) => void dialog.accept());
+  await page.getByRole("button", { name: "Delete", exact: true }).click();
+
+  await expect(page.getByText("Retirable provider", { exact: true })).toHaveCount(0);
+  await expect(
+    page.getByText("Retirable provider was deleted and removed from the provider inventory.", {
+      exact: true
+    })
+  ).toBeVisible();
 });

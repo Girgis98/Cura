@@ -74,6 +74,16 @@ than requiring them to remember which panel to revisit. The role explainer is
 intentionally available in the same screen so a non-ML administrator can
 understand why generation and embeddings must not be treated as one setting.
 
+Deleting a saved connection follows the same history boundary. If no model
+profile references it, the connection and discovered models are physically
+deleted. If runtime history references a profile, the connection is retired
+(`disabled`) and its profiles are disabled instead; immutable runtime versions
+and audit events remain intact, while the normal provider inventory excludes
+the retired connection. The API returns `409` when the connection still
+provides the active generation or embeddings role, so an administrator must
+activate a replacement first. This prevents a successful-looking delete from
+breaking patient traffic or reappearing after a refresh.
+
 The model panel then uses three explicit role lanes: generation, embeddings,
 and optional reranking. A lane only offers models that were discovered on the
 selected connection and passed the capability probe. This is important for

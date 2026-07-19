@@ -20,7 +20,7 @@ from app.models.domain import (
     RuntimeConfiguration,
 )
 from app.models.enums import DeploymentMode as ModelDeploymentMode
-from app.models.enums import SensitiveDataPolicy
+from app.models.enums import ProviderConnectionStatus, SensitiveDataPolicy
 from app.models.user import User, UserRole
 from app.providers import DEFAULT_PROVIDER_REGISTRY, ProviderError, ProviderRole, ProviderType
 from app.providers.catalog_search import (
@@ -478,7 +478,11 @@ def list_provider_connections(
 ) -> ProviderConnectionListResponse:
     del current_user
     connections = list(
-        session.scalars(select(ProviderConnection).order_by(ProviderConnection.name))
+        session.scalars(
+            select(ProviderConnection)
+            .where(ProviderConnection.status != ProviderConnectionStatus.DISABLED)
+            .order_by(ProviderConnection.name)
+        )
     )
     return ProviderConnectionListResponse(
         items=[provider_connection_public(connection) for connection in connections]
@@ -563,9 +567,59 @@ def update_provider_connection(
 def delete_provider_connection(
     connection_id: str, current_user: AdminOnly, session: DbSession
 ) -> None:
-    del current_user
     connection = _connection_or_404(session, connection_id)
-    session.delete(connection)
+
+    # Runtime configurations are immutable and intentionally retain their
+    # profile references for audit/history.  A connection that has ever been
+    # used by a profile therefore cannot always be physically deleted.  Keep
+    # that history intact by retiring the connection and disabling its
+    # profiles; the inventory endpoint hides retired connections so they do
+    # not reappear after the request or a page reload.
+    profiles = list(
+        session.scalars(
+            select(ModelProfile).where(ModelProfile.provider_connection_id == connection.id)
+        )
+    )
+    active = current_runtime_configuration(session)
+    required_profile_ids = {
+        profile_id
+        for profile_id in (
+            active.generation_profile_id if active is not None else None,
+            active.embedding_profile_id if active is not None else None,
+        )
+        if profile_id is not None
+    }
+    if any(profile.id in required_profile_ids for profile in profiles):
+        raise HTTPException(
+            status_code=409,
+            detail=(
+                "This provider connection supplies the active generation or embeddings role. "
+                "Activate a replacement profile before deleting it."
+            ),
+        )
+
+    if profiles:
+        connection.status = ProviderConnectionStatus.DISABLED
+        for profile in profiles:
+            profile.is_enabled = False
+        record_audit_event(
+            session,
+            action="provider_connection.deleted",
+            resource_type="provider_connection",
+            resource_id=connection.id,
+            actor_id=current_user.id,
+            metadata={"retained_for_runtime_history": True, "profiles_disabled": len(profiles)},
+        )
+    else:
+        session.delete(connection)
+        record_audit_event(
+            session,
+            action="provider_connection.deleted",
+            resource_type="provider_connection",
+            resource_id=connection.id,
+            actor_id=current_user.id,
+            metadata={"retained_for_runtime_history": False, "profiles_disabled": 0},
+        )
     try:
         session.commit()
     except IntegrityError as error:

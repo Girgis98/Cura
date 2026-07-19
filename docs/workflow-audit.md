@@ -35,7 +35,7 @@ browser tab, then revalidated with `GET /auth/me`.
 
 | Story | Actual screen and entry | Persisted backend path | Current result / verification |
 | --- | --- | --- | --- |
-| A1 | Overview → AI setup (`/admin/setup/providers`) | provider connection test/create/discovery endpoints | Implemented; provider adapter and API contract tests cover safe failures and masked secrets |
+| A1 | Overview → AI setup (`/admin/setup/providers`) | provider connection test/create/discovery/delete endpoints | Implemented; provider adapter/API contract tests cover safe failures, masked secrets, retirement of history-referenced connections, and active-role deletion guards |
 | A2 | AI setup model/profile panels | model validation, model-profile create, runtime validation | Implemented; provider policy/adapter tests |
 | A3 | AI setup activation/history panels | runtime activate/history/rollback | Implemented; runtime configuration tests and provider policy tests |
 | A4 | AI setup embedding-index controls | embedding-index rebuild/activate | Implemented; migration/index tests reject incompatible active vectors |
