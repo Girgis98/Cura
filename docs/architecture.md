@@ -124,8 +124,11 @@ frontend-only visibility flag.
 1. The conversation service persists the patient message and loads only a
    bounded patient-visible history plus the structured summary.
 2. Deterministic rules classify urgent, self-harm, diagnosis, medication,
-   human-request, injection, and unsupported-risk signals. An escalation can
-   end the AI path before any model call.
+   human-request, injection, and unsupported-risk signals. An anti-abuse
+   escalation gate then hands off only for immediate urgency, clear human
+   requests, or other blocked safety categories — not for injection alone.
+   Injection and muddy exploit/human blends are rejected without a queue slot.
+   A true escalation can still end the AI path before any model call.
 3. When AI ownership is allowed, a compact contextual rewrite drives dense
    retrieval and PostgreSQL lexical full-text retrieval. The two rank lists are
    fused with reciprocal rank fusion (RRF), then duplicates and repetitive

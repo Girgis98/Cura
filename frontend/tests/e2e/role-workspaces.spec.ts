@@ -1194,6 +1194,7 @@ test("admin can review provider persistence and an embedding-index lifecycle", a
   await page.getByRole("button", { name: /Private local/ }).click();
   await page.getByRole("tab", { name: /^embeddings/ }).click();
   await page.getByRole("button", { name: "Find a model", exact: true }).click();
+  await page.getByLabel("Model source").selectOption("catalog");
   await page.getByLabel("Local model role").selectOption("embeddings");
   await page.getByRole("button", { name: "Search catalogs" }).click();
   await expect(page.getByText("Catalog search found 1 model across 1 framework.", { exact: true })).toBeVisible();

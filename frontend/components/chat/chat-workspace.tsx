@@ -71,7 +71,8 @@ const responseKinds = new Set<MessageResponseKind>([
   "provider_not_configured",
   "provider_unavailable",
   "safety_refusal",
-  "insufficient_evidence"
+  "insufficient_evidence",
+  "topic_rejection"
 ]);
 
 function mergeMessages(

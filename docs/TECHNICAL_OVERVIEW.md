@@ -29,12 +29,27 @@ flags suspicious instructions, and a structure-aware chunker preserves
 headings, sections, pages, and checksums. The worker embeds chunks into a
 versioned pgvector index and maintains PostgreSQL full-text search metadata.
 
-At query time, the server first applies deterministic safety checks, then uses
-the active generation model as a temporary intent router (structured JSON).
-Dedicated routing and guardrails models will replace that step later. Knowledge
-queries continue with a bounded contextual rewrite and structured search-query
-decomposition. Each phrase runs dense and lexical retrieval. Reciprocal Rank
-Fusion (RRF, starting with `k=60`) merges the rank lists, followed by checksum/
+At query time, the server first applies deterministic safety checks and an
+anti-abuse escalation gate, then uses the active generation model as a
+temporary intent router:
+
+1. Soft prompts (greetings, thanks, capability questions, harmless general chat)
+   are answered directly by the LLM without retrieval.
+2. Medical or health-knowledge questions continue into grounded RAG.
+3. Off-topic, abusive, or instruction-override prompts receive a server-owned
+   scope rejection explaining what Cura can help with, without opening a human
+   queue slot.
+4. Immediate urgency (self-harm, violence, emergency symptoms) or a clear
+   primary request to speak with a human representative hands off through the
+   deterministic gate. The LLM may label ``urgent_handoff`` for observability,
+   but it cannot open the handoff gate alone. Jailbreaks that merely mention
+   “human” or “emergency”, and prompt-injection attempts, are rejected rather
+   than escalated.
+
+Ambiguous health asks fail open to the RAG lane. Knowledge queries continue
+with a bounded contextual rewrite and structured search-query decomposition.
+Each phrase runs dense and lexical retrieval. Reciprocal Rank Fusion (RRF,
+starting with `k=60`) merges the rank lists, followed by checksum/
 near-duplicate filtering, source-diversity limits, and an optional
 cross-encoder reranker. The final prompt receives only validated chunks from
 the conversation's one persisted knowledge-base ID. It normally supplies

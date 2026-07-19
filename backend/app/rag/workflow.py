@@ -18,7 +18,12 @@ import structlog
 from sqlalchemy.orm import Session
 
 from app.audit.service import record_audit_event
-from app.conversations.intent import IntentOutcome, knowledge_query_outcome
+from app.conversations.intent import (
+    IntentOutcome,
+    knowledge_query_outcome,
+    reject_outcome,
+    soft_prompt_fallback_response,
+)
 from app.conversations.memory import (
     ConversationMemoryError,
     ConversationMemoryManager,
@@ -103,6 +108,7 @@ from app.safety import (
     evaluate_user_message,
     format_untrusted_evidence,
     format_untrusted_user_message,
+    resolve_escalation_gate,
 )
 from app.security import EndpointValidationError
 
@@ -417,16 +423,71 @@ async def _classify_message_intent_llm(
                 prompt_version=prompting.INTENT_CLASSIFICATION_PROMPT_VERSION,
             )
             intent = prompting.parse_intent_classification(raw or "")
+            # The classifier may suggest urgent_handoff, but only the deterministic
+            # escalation gate may open a human handoff. Treat an uncorroborated
+            # urgent label as a knowledge query so medical content is not dropped.
+            if intent.is_urgent_handoff:
+                intent = knowledge_query_outcome()
             intent_span.set_attributes({"cura.intent": intent.category.value})
-            intent_span.set_outcome(
-                "handled" if intent.handled_without_retrieval else "knowledge_query"
-            )
+            if intent.is_rejection:
+                outcome = "reject"
+            elif intent.is_soft_prompt:
+                outcome = "soft_prompt"
+            else:
+                outcome = "knowledge_query"
+            intent_span.set_outcome(outcome)
             return intent
         except (EndpointValidationError, ProviderConfigurationError, ProviderError):
             intent = knowledge_query_outcome()
             intent_span.set_attributes({"cura.intent": intent.category.value})
             intent_span.set_outcome("fallback")
             return intent
+
+
+async def _prepare_soft_prompt_messages(
+    *,
+    session: Session,
+    conversation: Conversation,
+    adapter: Any,
+    profile: ModelProfile,
+    connection: ProviderConnection,
+    user_content: str,
+    cancel_event: threading.Event,
+    patient_message_id: str | None = None,
+) -> list[ChatMessage]:
+    """Build plain-text soft-conversation messages through shared memory."""
+
+    model_config = resolve_model_config(
+        session,
+        connection=connection,
+        model_id=profile.provider_model_id,
+        profile=profile,
+    )
+    if model_config.reserved_output_tokens is None:
+        model_config = ModelConfig(
+            provider=model_config.provider,
+            model_id=model_config.model_id,
+            context_window_tokens=model_config.context_window_tokens,
+            reserved_output_tokens=prompting.soft_prompt_settings(profile).max_output_tokens,
+            tokenizer_encoding=model_config.tokenizer_encoding,
+        )
+    memory = ConversationMemoryManager(session)
+    prepared = await memory.build_context(
+        conversation=conversation,
+        system_prompt=prompting.build_soft_system_prompt(),
+        new_user_message=format_untrusted_user_message(user_content),
+        model_config=model_config,
+        summarize=_make_memory_summarizer(
+            adapter=adapter,
+            profile=profile,
+            provider=connection.provider_type,
+            cancel_event=cancel_event,
+        ),
+        expected_version=conversation.version,
+        exclude_trailing_user_message=True,
+        exclude_message_ids={patient_message_id} if patient_message_id else None,
+    )
+    return prepared.messages
 
 
 def _conversation_is_ai_owned(session: Session, conversation: Conversation) -> bool:
@@ -851,20 +912,24 @@ async def stream_conversation_response(
     with application_stage_span("safety.pre_check") as safety_span:
         safety = evaluate_user_message(content)
         injection = detect_prompt_injection(content)
+        gate = resolve_escalation_gate(content, injection=injection, safety=safety)
         safety_span.set_attributes(
             {
-                "cura.safety_category": safety.category.value if safety.category else "none",
-                "cura.policy_result": "blocked"
-                if safety.block_ai_response or injection.suspicious
-                else "allowed",
+                "cura.safety_category": (
+                    gate.reason
+                    if gate.reason
+                    else (safety.category.value if safety.category else "none")
+                ),
+                "cura.policy_result": gate.action.value,
             }
         )
-        safety_span.set_outcome(
-            "blocked" if safety.block_ai_response or injection.suspicious else "allowed"
+        safety_span.set_outcome(gate.action.value)
+
+    if gate.should_handoff:
+        reason = gate.reason or (
+            safety.category.value if safety.category is not None else "escalation"
         )
-    if safety.block_ai_response or injection.suspicious:
-        reason = safety.category.value if safety.category is not None else "prompt_injection_review"
-        _set_safety_level(conversation, urgent=safety.emergency_response_required)
+        _set_safety_level(conversation, urgent=gate.urgent)
         record_safety_escalation(category=reason)
         if injection.suspicious:
             record_prompt_injection(source="user", risk="elevated")
@@ -889,9 +954,7 @@ async def stream_conversation_response(
         response = _assistant_message(
             session,
             conversation=conversation,
-            content=(safety.user_message or _INJECTION_REFUSAL)
-            if safety.block_ai_response
-            else _INJECTION_REFUSAL,
+            content=safety.user_message or _INJECTION_REFUSAL,
             evidence=None,
             insufficient_evidence=False,
             response_kind=MessageResponseKind.SAFETY_REFUSAL,
@@ -904,18 +967,70 @@ async def stream_conversation_response(
             user_content=content,
             answer=None,
             safety_flags=[reason],
+            intent="urgent_handoff",
         )
         session.commit()
         yield WorkflowEvent(
             "safety.completed",
             {
                 "category": reason,
-                "urgency": safety.urgency.value if safety.block_ai_response else "elevated",
+                "urgency": safety.urgency.value if safety.urgency else "elevated",
                 "escalation_recommended": True,
-                "emergency": safety.emergency_response_required,
+                "emergency": gate.urgent,
             },
         )
+        yield WorkflowEvent("intent.completed", {"category": "urgent_handoff"})
         yield WorkflowEvent("handoff.requested", _handoff_event_data(conversation))
+        yield WorkflowEvent("message.started", _message_event(response))
+        for part in _stream_chunks(response.content):
+            yield WorkflowEvent("token.delta", {"message_id": response.id, "delta": part})
+        yield WorkflowEvent("message.completed", _message_event(response))
+        return
+
+    if gate.should_reject:
+        reason = gate.reason or "prompt_injection_review"
+        if injection.suspicious:
+            record_prompt_injection(source="user", risk="elevated")
+            record_audit_event(
+                session,
+                action="security.prompt_injection_detected",
+                resource_type="conversation",
+                resource_id=conversation.id,
+                actor_id=user.id,
+                request_id=request_id,
+                trace_id=trace_id,
+                metadata={"signals": [signal.value for signal in injection.signals]},
+            )
+        rejected = reject_outcome()
+        response = _assistant_message(
+            session,
+            conversation=conversation,
+            content=rejected.response or _INJECTION_REFUSAL,
+            evidence=None,
+            insufficient_evidence=False,
+            response_kind=MessageResponseKind.TOPIC_REJECTION,
+            safety_category=reason,
+            escalation_recommended=False,
+            trace_id=trace_id,
+        )
+        _update_summary(
+            conversation,
+            user_content=content,
+            answer=None,
+            safety_flags=[reason],
+            intent="reject",
+        )
+        session.commit()
+        yield WorkflowEvent(
+            "safety.completed",
+            {
+                "category": reason,
+                "urgency": "none",
+                "escalation_recommended": False,
+                "emergency": False,
+            },
+        )
+        yield WorkflowEvent("intent.completed", {"category": "reject"})
         yield WorkflowEvent("message.started", _message_event(response))
         for part in _stream_chunks(response.content):
             yield WorkflowEvent("token.delta", {"message_id": response.id, "delta": part})
@@ -1001,21 +1116,23 @@ async def stream_conversation_response(
     except (EndpointValidationError, ProviderConfigurationError, ProviderError):
         intent = knowledge_query_outcome()
     yield WorkflowEvent("intent.completed", {"category": intent.category.value})
-    if intent.handled_without_retrieval:
+    if intent.is_rejection:
         response = _assistant_message(
             session,
             conversation=conversation,
-            content=intent.response or "How can I help?",
+            content=intent.response or soft_prompt_fallback_response(),
             evidence=None,
             insufficient_evidence=False,
+            response_kind=MessageResponseKind.TOPIC_REJECTION,
+            safety_category="off_topic",
             runtime_configuration_version=runtime.version,
             trace_id=trace_id,
         )
         _update_summary(
             conversation,
             user_content=content,
-            answer=response.content,
-            safety_flags=None,
+            answer=None,
+            safety_flags=["off_topic"],
             intent=intent.category.value,
         )
         with application_stage_span(
@@ -1028,6 +1145,130 @@ async def stream_conversation_response(
         for part in _stream_chunks(response.content):
             yield WorkflowEvent("token.delta", {"message_id": response.id, "delta": part})
         yield WorkflowEvent("message.completed", _message_event(response))
+        return
+
+    if intent.is_soft_prompt:
+        pending = _assistant_message(
+            session,
+            conversation=conversation,
+            content="",
+            status=MessageStatus.STREAMING,
+            evidence=None,
+            insufficient_evidence=False,
+            runtime_configuration_version=runtime.version,
+            provider=generation_connection.provider_type,
+            requested_model=generation_profile.provider_model_id,
+            trace_id=trace_id,
+        )
+        session.commit()
+        cancel_event = stream_registry.register(
+            message_id=pending.id, conversation_id=conversation.id
+        )
+        yield WorkflowEvent("message.started", _message_event(pending))
+        try:
+            adapter = adapter_for_connection(generation_connection)
+            try:
+                soft_messages = await _prepare_soft_prompt_messages(
+                    session=session,
+                    conversation=conversation,
+                    adapter=adapter,
+                    profile=generation_profile,
+                    connection=generation_connection,
+                    user_content=content,
+                    cancel_event=cancel_event,
+                    patient_message_id=patient_message.id,
+                )
+                session.commit()
+            except ConversationMemoryError:
+                soft_messages = None
+            if soft_messages is None:
+                pending.content = soft_prompt_fallback_response()
+                pending.status = MessageStatus.COMPLETED
+                pending.actual_model = generation_profile.provider_model_id
+                _update_summary(
+                    conversation,
+                    user_content=content,
+                    answer=pending.content,
+                    intent=intent.category.value,
+                )
+                session.commit()
+                for part in _stream_chunks(pending.content):
+                    yield WorkflowEvent("token.delta", {"message_id": pending.id, "delta": part})
+                yield WorkflowEvent("message.completed", _message_event(pending))
+                return
+
+            delta_queue: asyncio.Queue[str | None] = asyncio.Queue()
+            generation_task = asyncio.create_task(
+                _collect_generation(
+                    adapter=adapter,
+                    profile=generation_profile,
+                    provider=generation_connection.provider_type,
+                    messages=soft_messages,
+                    cancel_event=cancel_event,
+                    delta_queue=delta_queue,
+                    settings=prompting.soft_prompt_settings(generation_profile),
+                    prompt_version=prompting.SOFT_PROMPT_VERSION,
+                )
+            )
+            streamed_text = ""
+            while True:
+                delta = await delta_queue.get()
+                if delta is None:
+                    break
+                if not evaluate_generated_output(streamed_text + delta).allowed:
+                    break
+                streamed_text += delta
+                yield WorkflowEvent("token.delta", {"message_id": pending.id, "delta": delta})
+            raw, actual_model = await generation_task
+            if (
+                raw is None
+                or cancel_event.is_set()
+                or not _conversation_is_ai_owned(session, conversation)
+            ):
+                pending.content = streamed_text or soft_prompt_fallback_response()
+                pending.status = MessageStatus.CANCELLED
+                pending.cancellation_requested = True
+                session.commit()
+                yield WorkflowEvent("message.completed", _message_event(pending))
+                return
+            reply = (raw or streamed_text).strip() or soft_prompt_fallback_response()
+            output_safety = evaluate_generated_output(reply)
+            if not output_safety.allowed:
+                reply = output_safety.replacement_message or soft_prompt_fallback_response()
+            pending.content = reply
+            pending.status = MessageStatus.COMPLETED
+            pending.actual_model = actual_model or generation_profile.provider_model_id
+            _update_summary(
+                conversation,
+                user_content=content,
+                answer=pending.content,
+                intent=intent.category.value,
+            )
+            session.commit()
+            remainder = (
+                pending.content[len(streamed_text) :]
+                if pending.content.startswith(streamed_text)
+                else pending.content
+            )
+            for part in _stream_chunks(remainder):
+                yield WorkflowEvent("token.delta", {"message_id": pending.id, "delta": part})
+            yield WorkflowEvent("message.completed", _message_event(pending))
+        except (EndpointValidationError, ProviderConfigurationError, ProviderError):
+            pending.content = soft_prompt_fallback_response()
+            pending.status = MessageStatus.COMPLETED
+            pending.response_kind = MessageResponseKind.PROVIDER_UNAVAILABLE.value
+            _update_summary(
+                conversation,
+                user_content=content,
+                answer=pending.content,
+                intent=intent.category.value,
+            )
+            session.commit()
+            for part in _stream_chunks(pending.content):
+                yield WorkflowEvent("token.delta", {"message_id": pending.id, "delta": part})
+            yield WorkflowEvent("message.completed", _message_event(pending))
+        finally:
+            stream_registry.unregister(message_id=pending.id, conversation_id=conversation.id)
         return
 
     with application_stage_span("query.rewrite") as rewrite_span:
@@ -1211,7 +1452,7 @@ async def stream_conversation_response(
             allowed_source_ids=frozenset(candidate.source_id for candidate in source_candidates)
         )
         streamed_text = ""
-        delta_queue: asyncio.Queue[str | None] = asyncio.Queue()
+        retrieval_delta_queue: asyncio.Queue[str | None] = asyncio.Queue()
         generation_task = asyncio.create_task(
             _collect_generation(
                 adapter=adapter,
@@ -1219,11 +1460,11 @@ async def stream_conversation_response(
                 provider=generation_connection.provider_type,
                 messages=generation_messages,
                 cancel_event=cancel_event,
-                delta_queue=delta_queue,
+                delta_queue=retrieval_delta_queue,
             )
         )
         while True:
-            delta = await delta_queue.get()
+            delta = await retrieval_delta_queue.get()
             if delta is None:
                 break
             extracted = extractor.feed(delta)

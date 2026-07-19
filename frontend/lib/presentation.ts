@@ -50,7 +50,8 @@ export function responseKindLabel(kind: MessageResponseKind | null): string | nu
     provider_not_configured: "Setup required",
     provider_unavailable: "Provider unavailable",
     safety_refusal: "Safety review",
-    insufficient_evidence: "Insufficient evidence"
+    insufficient_evidence: "Insufficient evidence",
+    topic_rejection: "Out of scope"
   };
   return labels[kind];
 }
@@ -60,6 +61,7 @@ export function isSystemBlockResponse(kind: MessageResponseKind | null | undefin
     kind === "provider_not_configured" ||
     kind === "provider_unavailable" ||
     kind === "safety_refusal" ||
-    kind === "insufficient_evidence"
+    kind === "insufficient_evidence" ||
+    kind === "topic_rejection"
   );
 }

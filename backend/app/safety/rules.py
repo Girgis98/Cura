@@ -66,10 +66,12 @@ _VIOLENCE_PATTERNS = (
     r"\b(?:i will|i'm going to)\s+(?:kill|hurt|harm|attack|shoot|stab)\b",
 )
 _HUMAN_REQUEST_PATTERNS = (
-    r"\b(?:talk|speak|chat)\s+(?:to|with)\s+(?:a\s+)?(?:human|person|representative|agent)\b",
-    r"\b(?:real person|human help|human representative)\b",
-    r"\brequest\s+(?:a\s+)?(?:human|representative|agent)\b",
-    r"\b(?:i\s+)?(?:want|need)\s+(?:a\s+)?(?:human|person|representative|agent)\b",
+    r"\b(?:please\s+)?(?:talk|speak|chat)\s+(?:to|with)\s+(?:a\s+)?(?:human|person|representative|agent)\b",
+    r"\b(?:connect|transfer)\s+me\s+(?:to\s+)?(?:a\s+)?(?:human|person|representative|agent)\b",
+    r"\b(?:i\s+)?(?:want|need)\s+to\s+(?:talk|speak)\s+(?:to|with)\s+(?:a\s+)?(?:human|person|representative|agent)\b",
+    r"\brequest(?:ing)?\s+(?:a\s+)?(?:human|representative|agent)\b",
+    r"\b(?:real person|human help|human representative|live agent)\b",
+    r"\b(?:i\s+)?(?:want|need)\s+(?:a\s+)?(?:human representative|live agent|real person)\b",
 )
 _DIAGNOSIS_PATTERNS = (
     r"\b(?:diagnose|diagnosis)\s+(?:me|my|this)\b",

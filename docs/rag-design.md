@@ -79,12 +79,23 @@ The context formatter assigns only prompt-local IDs (`S1`, `S2`, …). The model
 
 Clear conversational messages are classified by the active generation LLM
 before retrieval (temporary stand-in for a dedicated routing model). The model
-returns only an allowlisted intent label; the server attaches canned replies for
-greetings, goodbyes, gratitude, capability questions, and short acknowledgements.
-Those replies remain in `AI_ACTIVE` and do not receive an evidence label.
-Ambiguous or health-related messages, and any classification failure, remain
-knowledge queries; a message such as `Hi, what are the warning signs of
-pneumonia?` is therefore retrieved normally.
+returns one of four allowlisted lanes:
+
+- `soft_prompt` — greetings, thanks, capability questions, and other harmless
+  general soft prompts are answered directly by the LLM without retrieval
+- `knowledge_query` — medical or health-information questions continue into RAG
+- `reject` — off-topic, abusive, or instruction-override prompts receive a
+  server-owned scope rejection that explains what Cura can help with
+- `urgent_handoff` — observational only for clear immediate-danger or human
+  representative requests; the deterministic escalation gate remains the only
+  authority that can open a handoff
+
+Soft and reject replies remain in `AI_ACTIVE` and do not receive an evidence
+label. Ambiguous or health-related messages, and any classification failure,
+remain knowledge queries; a message such as `Hi, what are the warning signs of
+pneumonia?` is therefore retrieved normally. Prompt-injection attempts are
+audited and rejected without creating a representative queue item unless a
+true immediate-danger category is also present.
 
 For knowledge queries, insufficient evidence is not a simple retrieval-count threshold. The server uses the `Insufficient` label when there are no candidates, the answer is explicitly unanswerable, sources materially conflict, or citations remain invalid after one controlled repair. Soft abstentions stay in `AI_ACTIVE` so the patient can rephrase or continue; they do not auto-request a representative. Output safety blocks and provider failures still escalate. A cited tentative answer is softened into `Limited` rather than discarded, unless it is an explicit abstention or the citations are invalid. A single usable, validly cited source is `Limited`; limited answers include a clear uncertainty note and offer a healthcare-representative conversation. Multiple independent or jointly dense/lexical-supported valid citations are `Strong`. The UI presents these labels instead of an uncalibrated model-generated confidence percentage.
 

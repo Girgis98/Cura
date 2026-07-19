@@ -15,7 +15,8 @@ export type MessageResponseKind =
   | "provider_not_configured"
   | "provider_unavailable"
   | "safety_refusal"
-  | "insufficient_evidence";
+  | "insufficient_evidence"
+  | "topic_rejection";
 
 export interface ConversationAgent {
   id: string;
@@ -145,12 +146,10 @@ export interface ChatStreamSafetyCompleted {
 }
 
 export type ConversationIntent =
-  | "greeting"
-  | "goodbye"
-  | "gratitude"
-  | "capabilities"
-  | "acknowledgement"
-  | "knowledge_query";
+  | "soft_prompt"
+  | "knowledge_query"
+  | "reject"
+  | "urgent_handoff";
 
 export interface ChatStreamIntentCompleted {
   category: ConversationIntent;

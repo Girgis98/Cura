@@ -56,6 +56,7 @@ class MessageResponseKind(StrEnum):
     PROVIDER_UNAVAILABLE = "provider_unavailable"
     SAFETY_REFUSAL = "safety_refusal"
     INSUFFICIENT_EVIDENCE = "insufficient_evidence"
+    TOPIC_REJECTION = "topic_rejection"
 
 
 class SafetyLevel(StrEnum):

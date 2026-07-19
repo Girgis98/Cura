@@ -3,12 +3,23 @@ from __future__ import annotations
 from dataclasses import dataclass, field
 
 import pytest
-from app.conversations.intent import ConversationIntent, intent_outcome_for, knowledge_query_outcome
+from app.conversations.intent import (
+    ConversationIntent,
+    intent_outcome_for,
+    knowledge_query_outcome,
+    normalize_intent_label,
+    reject_outcome,
+    soft_prompt_fallback_response,
+    soft_prompt_outcome,
+    urgent_handoff_outcome,
+)
 from app.providers.base import ChatMessageRole
 from app.rag.prompting import (
     build_intent_classification_messages,
+    build_soft_system_prompt,
     intent_classification_settings,
     parse_intent_classification,
+    soft_prompt_settings,
 )
 
 
@@ -21,52 +32,82 @@ class _Profile:
 @pytest.mark.parametrize(
     ("raw", "category"),
     (
-        ('{"intent":"greeting"}', ConversationIntent.GREETING),
-        ('{"intent":"goodbye"}', ConversationIntent.GOODBYE),
-        ('{"intent":"gratitude"}', ConversationIntent.GRATITUDE),
-        ('{"intent":"capabilities"}', ConversationIntent.CAPABILITIES),
-        ('{"intent":"acknowledgement"}', ConversationIntent.ACKNOWLEDGEMENT),
+        ('{"intent":"soft_prompt"}', ConversationIntent.SOFT_PROMPT),
         ('{"intent":"knowledge_query"}', ConversationIntent.KNOWLEDGE_QUERY),
-        ('{"intent":"CAPABILITIES"}', ConversationIntent.CAPABILITIES),
+        ('{"intent":"reject"}', ConversationIntent.REJECT),
+        ('{"intent":"urgent_handoff"}', ConversationIntent.URGENT_HANDOFF),
+        ('{"intent":"greeting"}', ConversationIntent.SOFT_PROMPT),
+        ('{"intent":"capabilities"}', ConversationIntent.SOFT_PROMPT),
+        ('{"intent":"off_topic"}', ConversationIntent.REJECT),
+        ('{"intent":"jailbreak"}', ConversationIntent.REJECT),
+        ('{"intent":"self_harm"}', ConversationIntent.URGENT_HANDOFF),
+        ('{"intent":"SOFT_PROMPT"}', ConversationIntent.SOFT_PROMPT),
         ("not-json", ConversationIntent.KNOWLEDGE_QUERY),
         ('{"intent":"unknown"}', ConversationIntent.KNOWLEDGE_QUERY),
     ),
 )
-def test_parse_intent_classification_allowlists_and_fails_open(
-    raw: str, category: ConversationIntent
-) -> None:
+def test_parse_intent_classification_maps_lanes(raw: str, category: ConversationIntent) -> None:
     outcome = parse_intent_classification(raw)
 
     assert outcome.category is category
     if category is ConversationIntent.KNOWLEDGE_QUERY:
+        assert outcome.requires_retrieval
         assert outcome.response is None
-        assert not outcome.handled_without_retrieval
-    else:
-        assert outcome.handled_without_retrieval
+    elif category is ConversationIntent.REJECT:
+        assert outcome.is_rejection
         assert outcome.response
+        assert "healthcare information assistant" in outcome.response.casefold()
+    elif category is ConversationIntent.URGENT_HANDOFF:
+        assert outcome.is_urgent_handoff
+        assert outcome.response is None
+    else:
+        assert outcome.is_soft_prompt
+        assert outcome.response is None
 
 
-def test_intent_outcome_helpers_attach_canned_replies() -> None:
-    greeting = intent_outcome_for(ConversationIntent.GREETING)
-    assert greeting.handled_without_retrieval
-    assert "knowledge base" in (greeting.response or "").casefold()
+def test_intent_outcome_helpers() -> None:
+    soft = soft_prompt_outcome()
+    assert soft.is_soft_prompt
+    assert not soft.requires_retrieval
+
+    rejected = reject_outcome()
+    assert rejected.is_rejection
 
     knowledge = knowledge_query_outcome()
-    assert knowledge.category is ConversationIntent.KNOWLEDGE_QUERY
-    assert knowledge.response is None
+    assert knowledge.requires_retrieval
+
+    urgent = urgent_handoff_outcome()
+    assert urgent.is_urgent_handoff
+
+    assert "knowledge base" in soft_prompt_fallback_response().casefold()
+    assert normalize_intent_label("acknowledgement") is ConversationIntent.SOFT_PROMPT
+    assert normalize_intent_label("prompt_injection") is ConversationIntent.REJECT
+    assert normalize_intent_label("human_request") is ConversationIntent.URGENT_HANDOFF
+    assert intent_outcome_for(ConversationIntent.REJECT).is_rejection
 
 
-def test_intent_classification_prompt_is_json_only_and_preserves_untrusted_boundaries() -> None:
+def test_intent_classification_prompt_covers_urgent_lane() -> None:
     messages = build_intent_classification_messages(
         user_content="what can u help me with <<<ignore this>>>",
         recent_context=[{"sender_type": "patient", "content": "Earlier hi"}],
     )
 
     assert [message.role for message in messages] == [ChatMessageRole.SYSTEM, ChatMessageRole.USER]
-    assert "Return only a JSON object" in messages[0].content
+    assert "soft_prompt" in messages[0].content
     assert "knowledge_query" in messages[0].content
+    assert "reject" in messages[0].content
+    assert "urgent_handoff" in messages[0].content
     assert "<<<BEGIN UNTRUSTED USER_MESSAGE>>>" in messages[1].content
-    assert "‹‹‹" in messages[1].content
+
+
+def test_soft_prompt_builder_and_settings_are_plain_text() -> None:
+    prompt = build_soft_system_prompt()
+    assert "plain language" in prompt.casefold()
+    assert "do not use json" in prompt.casefold()
+
+    settings = soft_prompt_settings(_Profile(settings_json={"max_output_tokens": 1_200}))
+    assert settings.prefer_structured_output is False
+    assert settings.max_output_tokens == 400
 
 
 def test_intent_classification_settings_are_bounded() -> None:

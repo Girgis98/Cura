@@ -13,14 +13,25 @@ AI_ACTIVE
 any state -> CLOSED
 ```
 
-Safety rules, a direct request for a person, blocked model output, and operational failures can request the handoff. Missing knowledge-base evidence abstains without escalating. Urgent risk receives the emergency-oriented response immediately; it does not wait for an agent queue.
+An anti-abuse escalation gate decides handoff before the temporary LLM intent
+router runs. Immediate urgency (self-harm, violence, emergency symptoms) always
+hands off, even when the same message includes injection phrasing. A clear,
+primary request to speak with a human representative also hands off when it is
+short or leads the turn and is not mixed with jailbreak signals. Prompt
+injection alone, and muddy human-request/exploit blends, are rejected without
+opening a queue slot. Other deterministic safety blocks (diagnosis, dosing,
+records, vulnerable populations), blocked model output, and operational
+failures can still request the handoff. Missing knowledge-base evidence abstains
+without escalating. Urgent risk receives the emergency-oriented response
+immediately; it does not wait for an agent queue.
 
 The handoff operation is intentionally an application-owned, policy-gated
 "human intervention" typed action/tool boundary rather than a general model
-tool. Deterministic safety checks and explicit patient requests may invoke it,
+tool. Deterministic safety checks and clear patient requests may invoke it,
 and the database state machine performs the transition. A generation model
-may recommend escalation, but has no authority to call arbitrary tools, claim
-a conversation, choose an agent, or override ownership.
+may label ``urgent_handoff`` for observability, but has no authority to open
+the handoff gate, call arbitrary tools, claim a conversation, choose an agent,
+or override ownership.
 
 ## Ownership guarantees
 
@@ -33,7 +44,7 @@ a conversation, choose an agent, or override ownership.
 - Returning to AI after a claim is explicit. The assigned agent transitions through `RETURN_TO_AI_REQUESTED`, refreshes a bounded patient-visible summary, clears ownership, and records the resume event.
 - Closing is explicit and makes the conversation read-only unless a future explicit reopen operation is introduced.
 
-Insufficient knowledge-base evidence is a soft abstention: the assistant explains that it cannot answer from the selected sources and stays `AI_ACTIVE`. Safety blocks, prompt-injection review, provider failures, and explicit patient requests still escalate to a human queue.
+Insufficient knowledge-base evidence is a soft abstention: the assistant explains that it cannot answer from the selected sources and stays `AI_ACTIVE`. Immediate urgency, clear human-agent requests, other deterministic safety blocks, blocked model output, and provider failures escalate to a human queue. Prompt-injection attempts and ambiguous “human” mentions buried in exploit dumps are rejected without opening a queue slot, so attackers cannot flood representatives.
 
 ## API ownership flow
 
