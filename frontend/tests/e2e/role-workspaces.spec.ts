@@ -727,6 +727,43 @@ async function installApiMocks(page: Page, role: TestRole, options: ApiMockOptio
       return;
     }
 
+    if (/\/provider-connections\/[^/]+\/discover-models$/.test(pathname) && request.method() === "POST") {
+      await route.fulfill({
+        contentType: "application/json",
+        body: JSON.stringify({
+          items: [
+            {
+              id: "discovered-model-e2e",
+              provider_model_id: "test-chat-model",
+              display_name: "Test chat model",
+              capabilities: {
+                chat: true,
+                streaming: true,
+                embeddings: null,
+                reranking: null,
+                structured_output: true,
+                tool_calling: null,
+                vision: null,
+                context_window: 4096,
+                max_output_tokens: 800,
+                embedding_dimensions: null,
+                input_cost_per_million: null,
+                output_cost_per_million: null,
+                capability_source: "provider_metadata",
+                last_verified_at: null
+              },
+              context_window: 4096,
+              embedding_dimensions: null,
+              pricing: {},
+              last_validated_at: null,
+              status: "discovered"
+            }
+          ]
+        })
+      });
+      return;
+    }
+
     const deleteConnectionMatch = pathname.match(/\/provider-connections\/([^/]+)$/);
     if (deleteConnectionMatch && request.method() === "DELETE") {
       providerConnections = providerConnections.filter(
@@ -1242,7 +1279,7 @@ test("admin can review provider persistence and an embedding-index lifecycle", a
     }
   });
   expect(payload.connection_settings).not.toHaveProperty("api_key");
-  await expect(page.getByText("Provider connection saved.", { exact: false })).toBeVisible();
+  await expect(page.getByText(/Saved OpenRouter E2E and discovered 1 model\./)).toBeVisible();
 });
 
 test("admin starts with the active runtime connection selected", async ({ page }) => {
