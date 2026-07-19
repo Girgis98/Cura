@@ -140,6 +140,11 @@ export interface EmbeddingIndex {
   configuration_hash: string;
   activated_at: IsoDateTime | null;
   retired_at: IsoDateTime | null;
+  documents_total?: number | null;
+  documents_completed?: number | null;
+  chunks_expected?: number | null;
+  chunks_embedded?: number | null;
+  progress_percent?: number | null;
 }
 
 export interface EmbeddingIndexResponse {
@@ -158,6 +163,7 @@ export interface ModelProfile {
   provider_model_id: string;
   settings: Record<string, unknown>;
   is_enabled: boolean;
+  embedding_dimensions?: number | null;
   created_at: IsoDateTime;
   updated_at: IsoDateTime;
 }

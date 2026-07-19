@@ -10,7 +10,7 @@ from sqlalchemy.orm import Session
 
 from app.api.dependencies import get_current_user, require_roles
 from app.audit.service import record_audit_event
-from app.core.config import get_settings
+from app.core.config import Settings, get_settings
 from app.db.session import get_db
 from app.models.domain import (
     EmbeddingIndex,
@@ -23,7 +23,8 @@ from app.models.enums import DeploymentMode as ModelDeploymentMode
 from app.models.enums import ProviderConnectionStatus, SensitiveDataPolicy
 from app.models.user import User, UserRole
 from app.providers import DEFAULT_PROVIDER_REGISTRY, ProviderError, ProviderRole, ProviderType
-from app.providers.base import ModelCapabilities
+from app.providers.base import CapabilitySource, ModelCapabilities
+from app.providers.base import ProviderModel as DiscoveredProviderModel
 from app.providers.catalog_search import (
     CatalogFramework,
     catalog_frameworks,
@@ -33,7 +34,11 @@ from app.providers.catalog_search import (
 from app.providers.catalog_search import (
     provider_display_name as catalog_provider_display_name,
 )
-from app.providers.embedding_indexes import activate_embedding_index, start_embedding_rebuild
+from app.providers.embedding_indexes import (
+    activate_embedding_index,
+    embedding_index_build_progress,
+    start_embedding_rebuild,
+)
 from app.providers.presentation import (
     model_capabilities_public,
     model_profile_public,
@@ -118,7 +123,8 @@ def _provider_error(error: Exception) -> HTTPException:
     return HTTPException(status_code=422, detail="Provider configuration is invalid")
 
 
-def _embedding_index_public(index: EmbeddingIndex) -> EmbeddingIndexPublic:
+def _embedding_index_public(session: Session, index: EmbeddingIndex) -> EmbeddingIndexPublic:
+    progress = embedding_index_build_progress(session, index)
     return EmbeddingIndexPublic(
         id=index.id,
         version=index.version,
@@ -129,6 +135,11 @@ def _embedding_index_public(index: EmbeddingIndex) -> EmbeddingIndexPublic:
         configuration_hash=index.configuration_hash,
         activated_at=index.activated_at,
         retired_at=index.retired_at,
+        documents_total=progress["documents_total"],
+        documents_completed=progress["documents_completed"],
+        chunks_expected=progress["chunks_expected"],
+        chunks_embedded=progress["chunks_embedded"],
+        progress_percent=progress["progress_percent"],
     )
 
 
@@ -162,6 +173,39 @@ _EMBEDDING_NAME_HINTS = (
     "minilm",
 )
 _RERANK_NAME_HINTS = ("rerank", "re-rank", "cross-encoder", "cross_encoder")
+
+
+def _preferred_local_catalog_models(
+    *,
+    role: ProviderRole,
+    query: str,
+    settings: Settings,
+) -> list[DiscoveredProviderModel]:
+    """Surface Compose defaults even when they are outside Hub top-download pages."""
+
+    preferred_ids: list[str] = []
+    if role is ProviderRole.EMBEDDINGS:
+        preferred_ids.append(settings.local_embedding_model)
+    models: list[DiscoveredProviderModel] = []
+    for model_id in preferred_ids:
+        if not model_id or (query and query not in model_id.casefold()):
+            continue
+        models.append(
+            DiscoveredProviderModel(
+                model_id=model_id,
+                display_name=model_id,
+                capabilities=ModelCapabilities(
+                    embeddings=role is ProviderRole.EMBEDDINGS,
+                    chat=role is ProviderRole.GENERATION,
+                    streaming=role is ProviderRole.GENERATION,
+                    reranking=role is ProviderRole.RERANKING,
+                    capability_source=CapabilitySource.INTERNAL_CATALOG,
+                ),
+                description="Configured local default for this deployment",
+                metadata={"catalog": "local-default"},
+            )
+        )
+    return models
 
 
 def _name_suggests_role(model_id: str, role: str) -> bool | None:
@@ -378,6 +422,15 @@ async def discover_local_provider_models(
                     role=role,
                     query=query,
                 )
+                preferred = _preferred_local_catalog_models(
+                    role=role, query=query, settings=settings
+                )
+                if preferred:
+                    preferred_ids = {model.model_id for model in preferred}
+                    models = [
+                        *preferred,
+                        *[model for model in models if model.model_id not in preferred_ids],
+                    ]
                 catalog_items.append(
                     LocalProviderDiscoveryItem(
                         provider_type=provider_type.value,
@@ -851,14 +904,16 @@ def create_profile(
         raise HTTPException(
             status_code=409, detail="A model profile with that name exists"
         ) from error
-    return ModelProfileResponse(profile=model_profile_public(profile))
+    return ModelProfileResponse(profile=model_profile_public(profile, session))
 
 
 @router.get("/model-profiles", response_model=ModelProfileListResponse)
 def list_model_profiles(current_user: AdminOnly, session: DbSession) -> ModelProfileListResponse:
     del current_user
     profiles = list(session.scalars(select(ModelProfile).order_by(ModelProfile.name)))
-    return ModelProfileListResponse(items=[model_profile_public(profile) for profile in profiles])
+    return ModelProfileListResponse(
+        items=[model_profile_public(profile, session) for profile in profiles]
+    )
 
 
 @router.post(
@@ -883,7 +938,7 @@ def rebuild_embedding_index(
     except ProviderConfigurationError as error:
         session.rollback()
         raise _provider_error(error) from error
-    return EmbeddingIndexResponse(index=_embedding_index_public(index))
+    return EmbeddingIndexResponse(index=_embedding_index_public(session, index))
 
 
 @router.get("/embedding-indexes", response_model=EmbeddingIndexListResponse)
@@ -892,7 +947,9 @@ def list_embedding_indexes(
 ) -> EmbeddingIndexListResponse:
     del current_user
     indexes = list(session.scalars(select(EmbeddingIndex).order_by(EmbeddingIndex.version.desc())))
-    return EmbeddingIndexListResponse(items=[_embedding_index_public(index) for index in indexes])
+    return EmbeddingIndexListResponse(
+        items=[_embedding_index_public(session, index) for index in indexes]
+    )
 
 
 @router.post("/embedding-indexes/{version}/activate", response_model=EmbeddingIndexResponse)
@@ -908,7 +965,7 @@ def activate_embedding_index_route(
     except ProviderConfigurationError as error:
         session.rollback()
         raise _provider_error(error) from error
-    return EmbeddingIndexResponse(index=_embedding_index_public(index))
+    return EmbeddingIndexResponse(index=_embedding_index_public(session, index))
 
 
 @router.patch("/model-profiles/{profile_id}", response_model=ModelProfileResponse)
@@ -968,7 +1025,7 @@ def update_profile(
         raise HTTPException(
             status_code=409, detail="A model profile with that name exists"
         ) from error
-    return ModelProfileResponse(profile=model_profile_public(profile))
+    return ModelProfileResponse(profile=model_profile_public(profile, session))
 
 
 @router.delete("/model-profiles/{profile_id}", status_code=status.HTTP_204_NO_CONTENT)

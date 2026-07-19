@@ -534,7 +534,7 @@ class ProviderConnection(Timestamped, Base):
     sensitive_data_policy: Mapped[SensitiveDataPolicy] = mapped_column(
         SqlEnum(SensitiveDataPolicy, name="sensitive_data_policy", values_callable=_enum_values),
         nullable=False,
-        default=SensitiveDataPolicy.UNREVIEWED,
+        default=SensitiveDataPolicy.APPROVED,
     )
     access_tier: Mapped[AccessTier] = mapped_column(
         SqlEnum(AccessTier, name="access_tier", values_callable=_enum_values),

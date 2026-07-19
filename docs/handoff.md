@@ -13,7 +13,7 @@ AI_ACTIVE
 any state -> CLOSED
 ```
 
-Safety rules, unsupported evidence, a direct request for a person, and operational failures can request the handoff. Urgent risk receives the emergency-oriented response immediately; it does not wait for an agent queue.
+Safety rules, a direct request for a person, blocked model output, and operational failures can request the handoff. Missing knowledge-base evidence abstains without escalating. Urgent risk receives the emergency-oriented response immediately; it does not wait for an agent queue.
 
 The handoff operation is intentionally an application-owned, policy-gated
 "human intervention" typed action/tool boundary rather than a general model
@@ -24,13 +24,16 @@ a conversation, choose an agent, or override ownership.
 
 ## Ownership guarantees
 
-- Patient messages can invoke the AI only while the conversation is `AI_ACTIVE`.
+- Patient messages invoke the AI while the conversation is `AI_ACTIVE`.
+- While a handoff is still unclaimed (`ESCALATION_REQUESTED` or `HUMAN_QUEUED`), the patient may dismiss it and continue with the AI: either by calling `POST /conversations/{id}/handoff/continue-with-ai`, or by sending another chat message (implicit continue).
 - A queue claim is a conditional SQL update that requires `HUMAN_QUEUED`, no assigned agent, and the expected optimistic-lock version. Exactly one agent wins.
 - A claim and every handoff transition are durable audit events with actor, reason, request ID, trace ID, previous/new state, and version.
 - Claiming or requesting handoff cancels active in-process AI streams promptly. Database state remains the final authority if cancellation races a provider stream.
-- While `HUMAN_ACTIVE`, only the assigned agent can post a patient-visible reply or an internal note. AI generation is blocked.
-- Returning to AI is explicit. The assigned agent transitions through `RETURN_TO_AI_REQUESTED`, refreshes a bounded patient-visible summary, clears ownership, and records the resume event.
+- While `HUMAN_ACTIVE`, only the assigned agent can post a patient-visible reply or an internal note. AI generation is blocked until the agent returns ownership.
+- Returning to AI after a claim is explicit. The assigned agent transitions through `RETURN_TO_AI_REQUESTED`, refreshes a bounded patient-visible summary, clears ownership, and records the resume event.
 - Closing is explicit and makes the conversation read-only unless a future explicit reopen operation is introduced.
+
+Insufficient knowledge-base evidence is a soft abstention: the assistant explains that it cannot answer from the selected sources and stays `AI_ACTIVE`. Safety blocks, prompt-injection review, provider failures, and explicit patient requests still escalate to a human queue.
 
 ## API ownership flow
 

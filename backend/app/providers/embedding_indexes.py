@@ -40,13 +40,11 @@ def start_embedding_rebuild(
     session: Session,
     *,
     embedding_profile_id: str,
-    dimensions: int,
+    dimensions: int | None,
     actor: User,
 ) -> EmbeddingIndex:
     """Create an inactive index version and enqueue every active source document."""
 
-    if dimensions < 1 or dimensions > 16_384:
-        raise ProviderConfigurationError("Embedding dimensions are invalid")
     existing_build = session.scalar(
         select(EmbeddingIndex).where(EmbeddingIndex.status == EmbeddingIndexStatus.BUILDING)
     )
@@ -66,6 +64,12 @@ def start_embedding_rebuild(
     )
     if metadata is not None and metadata.embedding_dimensions is not None:
         dimensions = metadata.embedding_dimensions
+    if dimensions is None:
+        raise ProviderConfigurationError(
+            "Validate the embedding model first so its vector dimensions are known"
+        )
+    if dimensions < 1 or dimensions > 16_384:
+        raise ProviderConfigurationError("Embedding dimensions are invalid")
     configuration_hash = hashlib.sha256(
         json.dumps(
             {
@@ -116,6 +120,86 @@ def start_embedding_rebuild(
     session.flush()
     return index
 
+
+def embedding_index_build_progress(session: Session, index: EmbeddingIndex) -> dict[str, int | None]:
+    """Return coarse document/chunk progress for administrator progress UI."""
+
+    evaluation = index.evaluation_json if isinstance(index.evaluation_json, dict) else {}
+    chunks_embedded = (
+        session.scalar(
+            select(func.count())
+            .select_from(ChunkEmbedding)
+            .where(ChunkEmbedding.embedding_index_id == index.id)
+        )
+        or 0
+    )
+    chunks_expected = evaluation.get("source_chunk_count")
+    if not isinstance(chunks_expected, int):
+        chunks_expected = (
+            session.scalar(
+                select(func.count())
+                .select_from(DocumentChunk)
+                .join(Document, Document.id == DocumentChunk.document_id)
+                .where(Document.status == DocumentStatus.READY)
+            )
+            if index.status != EmbeddingIndexStatus.BUILDING
+            else None
+        )
+
+    job_total = (
+        session.scalar(
+            select(func.count())
+            .select_from(IngestionJob)
+            .join(Document, Document.id == IngestionJob.document_id)
+            .where(Document.status != DocumentStatus.DELETED)
+        )
+        or 0
+    )
+    job_completed = (
+        session.scalar(
+            select(func.count())
+            .select_from(IngestionJob)
+            .join(Document, Document.id == IngestionJob.document_id)
+            .where(
+                Document.status != DocumentStatus.DELETED,
+                IngestionJob.status == IngestionJobStatus.SUCCEEDED,
+            )
+        )
+        or 0
+    )
+
+    if index.status in {EmbeddingIndexStatus.READY, EmbeddingIndexStatus.ACTIVE}:
+        progress_percent = 100
+        if chunks_expected is None:
+            chunks_expected = chunks_embedded
+        documents_total = job_total or job_completed
+        documents_completed = documents_total
+    elif index.status == EmbeddingIndexStatus.FAILED:
+        progress_percent = (
+            int(round((100 * job_completed) / job_total)) if job_total else 0
+        )
+        documents_total = job_total
+        documents_completed = job_completed
+    elif job_total > 0:
+        progress_percent = int(round((100 * job_completed) / job_total))
+        documents_total = job_total
+        documents_completed = job_completed
+    elif isinstance(chunks_expected, int) and chunks_expected > 0:
+        progress_percent = min(99, int(round((100 * chunks_embedded) / chunks_expected)))
+        documents_total = None
+        documents_completed = None
+    else:
+        progress_percent = 0
+        documents_total = job_total or None
+        documents_completed = job_completed or None
+
+    return {
+        "documents_total": documents_total,
+        "documents_completed": documents_completed,
+        "chunks_expected": chunks_expected if isinstance(chunks_expected, int) else None,
+        "chunks_embedded": chunks_embedded,
+        "progress_percent": progress_percent,
+    }
 
 def target_embedding_index(session: Session) -> EmbeddingIndex | None:
     """A building index takes precedence so it can be populated without activation."""

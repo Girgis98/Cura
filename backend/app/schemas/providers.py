@@ -199,6 +199,7 @@ class ModelProfilePublic(BaseModel):
     provider_model_id: str
     settings: dict[str, object]
     is_enabled: bool
+    embedding_dimensions: int | None = None
     created_at: datetime
     updated_at: datetime
 
@@ -262,7 +263,7 @@ class AssistantStatusResponse(BaseModel):
 
 class EmbeddingIndexRebuildRequest(BaseModel):
     embedding_profile_id: str
-    dimensions: Annotated[int, Field(ge=1, le=16_384)]
+    dimensions: Annotated[int | None, Field(default=None, ge=1, le=16_384)] = None
 
 
 class EmbeddingIndexPublic(BaseModel):
@@ -275,6 +276,11 @@ class EmbeddingIndexPublic(BaseModel):
     configuration_hash: str
     activated_at: datetime | None = None
     retired_at: datetime | None = None
+    documents_total: int | None = None
+    documents_completed: int | None = None
+    chunks_expected: int | None = None
+    chunks_embedded: int | None = None
+    progress_percent: int | None = None
 
 
 class EmbeddingIndexResponse(BaseModel):

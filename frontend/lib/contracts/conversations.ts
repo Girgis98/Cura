@@ -204,5 +204,6 @@ export type ChatStreamEvent =
   | { event: "citation"; data: ChatStreamCitation }
   | { event: "message.completed"; data: ChatStreamMessage }
   | { event: "handoff.requested"; data: ChatStreamHandoffState }
+  | { event: "handoff.continued_with_ai"; data: ChatStreamHandoffState }
   | { event: "human.awaiting_reply"; data: ChatStreamHandoffState }
   | { event: "error"; data: ChatStreamError };

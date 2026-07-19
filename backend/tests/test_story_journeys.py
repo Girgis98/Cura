@@ -17,8 +17,10 @@ import pytest
 from app.core.security import create_access_token
 from app.handoff.service import (
     HandoffConflictError,
+    HandoffTransitionError,
     claim_conversation,
     close_conversation,
+    continue_with_ai,
     create_agent_message,
     request_handoff,
     return_to_ai,
@@ -448,6 +450,48 @@ def test_story_S5_safety_handoff_and_ai_mute(journey_session: Session) -> None:
             conversation=closed,
             actor=agent,
             expected_version=closed.version,
+        )
+
+
+def test_story_S5b_patient_can_continue_with_ai_before_claim(journey_session: Session) -> None:
+    patient = _user(journey_session, "s5b-patient@example.test", UserRole.PATIENT)
+    space = _space(
+        journey_session,
+        owner=patient,
+        name="S5b support",
+        visibility=KnowledgeBaseVisibility.PUBLIC,
+        status=KnowledgeBaseStatus.PUBLISHED,
+    )
+    conversation = Conversation(user_id=patient.id, knowledge_base_id=space.id)
+    journey_session.add(conversation)
+    journey_session.flush()
+    request_handoff(
+        journey_session,
+        conversation=conversation,
+        actor=patient,
+        reason="patient_requested_human",
+        request_id="s5b-request",
+        trace_id="s5b-trace",
+    )
+    assert conversation.state is ConversationState.HUMAN_QUEUED
+
+    resumed, event = continue_with_ai(
+        journey_session,
+        conversation=conversation,
+        patient=patient,
+        request_id="s5b-continue",
+        trace_id="s5b-trace",
+    )
+    assert resumed.state is ConversationState.AI_ACTIVE
+    assert resumed.handoff_reason is None
+    assert event.reason == "patient_continued_with_ai"
+    assert event.new_state is ConversationState.AI_ACTIVE
+
+    with pytest.raises(HandoffTransitionError):
+        continue_with_ai(
+            journey_session,
+            conversation=resumed,
+            patient=patient,
         )
 
 

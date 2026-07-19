@@ -12,6 +12,9 @@ from app.conversations.intent import ConversationIntent, classify_message_intent
         ("Goodbye", ConversationIntent.GOODBYE),
         ("Thanks so much", ConversationIntent.GRATITUDE),
         ("What can you do?", ConversationIntent.CAPABILITIES),
+        ("what can u help me with", ConversationIntent.CAPABILITIES),
+        ("What can you help me with?", ConversationIntent.CAPABILITIES),
+        ("How can you help me", ConversationIntent.CAPABILITIES),
         ("Got it", ConversationIntent.ACKNOWLEDGEMENT),
     ),
 )

@@ -104,8 +104,9 @@ StreamRegistry = _StreamRegistry
 stream_registry = _stream_registry
 
 _ABSTENTION = (
-    "I do not have sufficient information in the available knowledge base to answer that "
-    "safely. A healthcare representative has been requested."
+    "I do not have sufficient information in the available knowledge base to answer that. "
+    "You can rephrase your question, ask about something covered in the selected knowledge "
+    "base, or talk to a representative if you prefer."
 )
 _CONFIGURATION_UNAVAILABLE = (
     "The assistant is not ready to answer questions yet. Please ask an administrator "
@@ -645,7 +646,7 @@ async def stream_conversation_response(
 ) -> AsyncIterator[WorkflowEvent]:
     """Persist a patient message and yield a safe, durable response event stream."""
 
-    from app.handoff.service import request_handoff
+    from app.handoff.service import continue_with_ai, request_handoff
 
     if conversation.state == ConversationState.CLOSED:
         yield WorkflowEvent(
@@ -659,13 +660,24 @@ async def stream_conversation_response(
     session.commit()
     yield WorkflowEvent("message.accepted", _message_event(patient_message))
 
+    if conversation.state == ConversationState.HUMAN_ACTIVE:
+        # An assigned representative owns the turn; keep AI muted until they return it.
+        yield WorkflowEvent("human.awaiting_reply", _handoff_event_data(conversation))
+        return
     if conversation.state in {
         ConversationState.ESCALATION_REQUESTED,
         ConversationState.HUMAN_QUEUED,
-        ConversationState.HUMAN_ACTIVE,
     }:
-        yield WorkflowEvent("human.awaiting_reply", _handoff_event_data(conversation))
-        return
+        # Sending another message is an implicit bypass of an unclaimed handoff.
+        continue_with_ai(
+            session,
+            conversation=conversation,
+            patient=user,
+            request_id=request_id,
+            trace_id=trace_id,
+        )
+        session.commit()
+        yield WorkflowEvent("handoff.continued_with_ai", _handoff_event_data(conversation))
 
     with application_stage_span("safety.pre_check") as safety_span:
         safety = evaluate_user_message(content)
@@ -927,16 +939,8 @@ async def stream_conversation_response(
         },
     )
     if not candidates:
-        _set_safety_level(conversation, urgent=False)
-        record_safety_escalation(category="insufficient_evidence")
-        request_handoff(
-            session,
-            conversation=conversation,
-            actor=user,
-            reason="insufficient_evidence",
-            request_id=request_id,
-            trace_id=trace_id,
-        )
+        # Missing evidence is a soft abstention: stay AI-owned so the patient can
+        # rephrase or continue. Only safety blocks and explicit requests hand off.
         response = _assistant_message(
             session,
             conversation=conversation,
@@ -944,7 +948,7 @@ async def stream_conversation_response(
             evidence=EvidenceLabel.INSUFFICIENT,
             response_kind=MessageResponseKind.INSUFFICIENT_EVIDENCE,
             safety_category="insufficient_evidence",
-            escalation_recommended=True,
+            escalation_recommended=False,
             runtime_configuration_version=runtime.version,
             retrieval_index_version=index_version,
             trace_id=trace_id,
@@ -956,7 +960,6 @@ async def stream_conversation_response(
             safety_flags=["insufficient_evidence"],
         )
         session.commit()
-        yield WorkflowEvent("handoff.requested", _handoff_event_data(conversation))
         yield WorkflowEvent("message.started", _message_event(response))
         for part in _stream_chunks(response.content):
             yield WorkflowEvent("token.delta", {"message_id": response.id, "delta": part})
@@ -1110,14 +1113,15 @@ async def stream_conversation_response(
                 }
             )
             output_safety_span.set_outcome("allowed" if output_safety.allowed else "blocked")
-        should_handoff = answer.insufficient_evidence or not output_safety.allowed
-        if answer.insufficient_evidence:
+        # Insufficient evidence abstains in place; only blocked model output escalates.
+        should_handoff = not output_safety.allowed
+        if answer.insufficient_evidence and output_safety.allowed:
             # A model does not get to choose arbitrary text under an
             # "insufficient" flag: use the server-owned abstention instead.
             answer = GroundedAnswer(
                 answer=_ABSTENTION,
                 insufficient_evidence=True,
-                escalation_recommended=True,
+                escalation_recommended=False,
                 safety_category="insufficient_evidence",
             )
             citations = []
@@ -1135,12 +1139,12 @@ async def stream_conversation_response(
             citations = []
         if should_handoff:
             _set_safety_level(conversation, urgent=False)
-            record_safety_escalation(category=answer.safety_category or "insufficient_evidence")
+            record_safety_escalation(category=answer.safety_category or "output_safety")
             request_handoff(
                 session,
                 conversation=conversation,
                 actor=user,
-                reason=answer.safety_category or "insufficient_evidence",
+                reason=answer.safety_category or "output_safety",
                 request_id=request_id,
                 trace_id=trace_id,
             )
@@ -1166,7 +1170,7 @@ async def stream_conversation_response(
             else None
         )
         pending.escalation_recommended = should_handoff
-        pending.safety_category = answer.safety_category if should_handoff else None
+        pending.safety_category = answer.safety_category
         pending.actual_model = actual_model or generation_profile.provider_model_id
         for position, citation in enumerate(citations, start=1):
             session.add(

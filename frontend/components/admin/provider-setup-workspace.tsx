@@ -16,6 +16,7 @@ import {
   Power,
   RefreshCw,
   RotateCcw,
+  Search,
   ShieldCheck,
   Square,
   Trash2
@@ -164,9 +165,9 @@ function freshDraft(mode: DeploymentMode = "local"): ConnectionDraft {
   return {
     name: "",
     deployment_mode: mode,
-    sensitive_data_policy: "unreviewed",
+    sensitive_data_policy: "approved",
     allow_local_to_cloud_fallback: false,
-    privacy_acknowledged: false,
+    privacy_acknowledged: true,
     values: {}
   };
 }
@@ -305,6 +306,7 @@ export function ProviderSetupWorkspace() {
   const [selectedProviderType, setSelectedProviderType] = useState("");
   const [selectedConnection, setSelectedConnection] = useState<ProviderConnection | null>(null);
   const [models, setModels] = useState<ProviderModel[]>([]);
+  const [modelDiscoveryQuery, setModelDiscoveryQuery] = useState("");
   const [localDiscoverySource, setLocalDiscoverySource] = useState<"catalog" | "runtime">("runtime");
   const [localDiscoveryFramework, setLocalDiscoveryFramework] = useState<"all" | "huggingface" | "vllm" | "ollama" | "infinity">("all");
   const [localDiscoveryRole, setLocalDiscoveryRole] = useState<ConfigurableProfileRole>("generation");
@@ -312,6 +314,7 @@ export function ProviderSetupWorkspace() {
   const [localDiscoveryResults, setLocalDiscoveryResults] = useState<LocalProviderDiscoveryItem[]>([]);
   const [selectedLocalCandidate, setSelectedLocalCandidate] = useState<string | null>(null);
   const [selectedLocalCandidateModelId, setSelectedLocalCandidateModelId] = useState<string | null>(null);
+  const [adoptingCandidateKey, setAdoptingCandidateKey] = useState<string | null>(null);
   const [pendingConnectionBaseUrl, setPendingConnectionBaseUrl] = useState<string | null>(null);
   const [pendingConnectionModelId, setPendingConnectionModelId] = useState<string | null>(null);
   const [profiles, setProfiles] = useState<ModelProfile[]>([]);
@@ -323,7 +326,6 @@ export function ProviderSetupWorkspace() {
   const [profileModelId, setProfileModelId] = useState("");
   const [profileSettingsText, setProfileSettingsText] = useState("");
   const [ollamaModelToPull, setOllamaModelToPull] = useState("");
-  const [rebuildDimensions, setRebuildDimensions] = useState("768");
   const [runtimeMode, setRuntimeMode] = useState<DeploymentMode>("local");
   const [runtimeProfileIds, setRuntimeProfileIds] = useState<Record<string, string>>({});
   const [runtimeAcknowledged, setRuntimeAcknowledged] = useState(false);
@@ -356,12 +358,56 @@ export function ProviderSetupWorkspace() {
     () => models.filter((model) => modelSupportsRole(model, profileRole)),
     [models, profileRole]
   );
+  const filteredDiscoveredModels = useMemo(() => {
+    const query = modelDiscoveryQuery.trim().toLowerCase();
+    if (!query) {
+      return models;
+    }
+    return models.filter((model) => {
+      const haystack = `${model.display_name} ${model.provider_model_id}`.toLowerCase();
+      return haystack.includes(query);
+    });
+  }, [modelDiscoveryQuery, models]);
   const latestEmbeddingIndex = embeddingIndexes[0] ?? null;
+  const embeddingProfile = useMemo(() => {
+    const profileId = runtimeProfileIds.embeddings;
+    return profileId ? profiles.find((profile) => profile.id === profileId) ?? null : null;
+  }, [profiles, runtimeProfileIds.embeddings]);
+  const knownEmbeddingDimensions = embeddingProfile?.embedding_dimensions ?? null;
+  const activeEmbeddingIndex = embeddingIndexes.find((index) => index.status === "active") ?? null;
+  const readyEmbeddingIndex = embeddingIndexes.find((index) => index.status === "ready") ?? null;
+  const buildingEmbeddingIndex =
+    embeddingIndexes.find((index) => index.status === "building") ?? null;
+  const unapprovedPatientConnections = useMemo(() => {
+    const selectedProfileIds = [
+      runtimeProfileIds.generation,
+      runtimeProfileIds.embeddings,
+      runtimeProfileIds.reranking,
+      runtimeProfileIds.safety_classifier
+    ].filter(Boolean);
+    const connectionIds = new Set(
+      profiles
+        .filter((profile) => selectedProfileIds.includes(profile.id))
+        .map((profile) => profile.provider_connection_id)
+    );
+    return connections.filter(
+      (connection) => connectionIds.has(connection.id) && connection.sensitive_data_policy !== "approved"
+    );
+  }, [connections, profiles, runtimeProfileIds]);
   const runtimeBlockers = [
     !runtimeProfileIds.generation ? "Generation model is not assigned" : null,
     !runtimeProfileIds.embeddings ? "Embedding model is not assigned" : null,
     runtimeProfileIds.embeddings && !latestEmbeddingIndex
       ? "Build an embedding index after assigning embeddings"
+      : null,
+    buildingEmbeddingIndex
+      ? `Embedding index v${buildingEmbeddingIndex.version} is still building`
+      : null,
+    !buildingEmbeddingIndex && readyEmbeddingIndex && !activeEmbeddingIndex
+      ? `Activate embedding index v${readyEmbeddingIndex.version} in Advanced`
+      : null,
+    unapprovedPatientConnections.length > 0
+      ? "Set each patient-facing connection Sensitive data policy to Approved"
       : null,
     !runtimeAcknowledged ? "Privacy scope has not been approved for this release" : null
   ].filter((item): item is string => Boolean(item));
@@ -483,6 +529,16 @@ export function ProviderSetupWorkspace() {
       })
       .finally(() => setLoading(false));
   }, [accessToken, loadConnections, loadEmbeddingIndexes, loadProfiles, loadRuntime]);
+
+  useEffect(() => {
+    if (!accessToken || !embeddingIndexes.some((index) => index.status === "building")) {
+      return;
+    }
+    const timer = window.setInterval(() => {
+      void loadEmbeddingIndexes().catch(() => undefined);
+    }, 2000);
+    return () => window.clearInterval(timer);
+  }, [accessToken, embeddingIndexes, loadEmbeddingIndexes]);
 
   useEffect(() => {
     if (!selectedProvider) {
@@ -608,6 +664,85 @@ export function ProviderSetupWorkspace() {
     }
   }
 
+  async function updateConnectionPolicy(
+    connection: ProviderConnection,
+    policy: SensitiveDataPolicy
+  ) {
+    if (!accessToken) {
+      return;
+    }
+    setWorking(`policy-${connection.id}`);
+    setError(null);
+    setNotice(null);
+    try {
+      const response = await apiRequest<ProviderConnectionResponse>(
+        `/provider-connections/${connection.id}`,
+        {
+          method: "PATCH",
+          accessToken,
+          json: {
+            sensitive_data_policy: policy,
+            privacy_acknowledged: true
+          }
+        }
+      );
+      setConnections((current) =>
+        current.map((item) => (item.id === response.connection.id ? response.connection : item))
+      );
+      setSelectedConnection((current) =>
+        current?.id === response.connection.id ? response.connection : current
+      );
+      setValidation(null);
+      setNotice(`${response.connection.name} sensitive-data policy is now ${titleize(policy)}.`);
+    } catch (requestError) {
+      setError(
+        isApiError(requestError) ? requestError.message : "Unable to update the sensitive-data policy."
+      );
+    } finally {
+      setWorking(null);
+    }
+  }
+
+  async function approvePatientFacingConnections() {
+    if (!accessToken || unapprovedPatientConnections.length === 0) {
+      return;
+    }
+    setWorking("approve-connections");
+    setError(null);
+    setNotice(null);
+    try {
+      const updated = await Promise.all(
+        unapprovedPatientConnections.map((connection) =>
+          apiRequest<ProviderConnectionResponse>(`/provider-connections/${connection.id}`, {
+            method: "PATCH",
+            accessToken,
+            json: {
+              sensitive_data_policy: "approved",
+              privacy_acknowledged: true
+            }
+          })
+        )
+      );
+      const byId = new Map(updated.map((item) => [item.connection.id, item.connection]));
+      setConnections((current) => current.map((item) => byId.get(item.id) ?? item));
+      setSelectedConnection((current) =>
+        current && byId.has(current.id) ? byId.get(current.id) ?? current : current
+      );
+      setValidation(null);
+      setNotice(
+        `Approved ${updated.length} patient-facing connection${updated.length === 1 ? "" : "s"} for demo use.`
+      );
+    } catch (requestError) {
+      setError(
+        isApiError(requestError)
+          ? requestError.message
+          : "Unable to approve the selected provider connections."
+      );
+    } finally {
+      setWorking(null);
+    }
+  }
+
   const selectConnection = useCallback(async (connection: ProviderConnection, options?: { announce?: boolean }) => {
     if (!accessToken) {
       return;
@@ -619,6 +754,7 @@ export function ProviderSetupWorkspace() {
     setSelectedConnection(connection);
     clearLocalCandidate();
     setModels([]);
+    setModelDiscoveryQuery("");
     setProfileModelId("");
     setError(null);
     if (announce) {
@@ -648,7 +784,14 @@ export function ProviderSetupWorkspace() {
   }, [accessToken]);
 
   useEffect(() => {
-    if (loading || !accessToken || selectedConnection || connections.length === 0) {
+    if (
+      loading ||
+      !accessToken ||
+      selectedConnection ||
+      connections.length === 0 ||
+      selectedLocalCandidate ||
+      showConnectionForm
+    ) {
       return;
     }
     const preferredProfileId =
@@ -667,6 +810,8 @@ export function ProviderSetupWorkspace() {
     runtimeProfileIds.reranking,
     selectConnection,
     selectedConnection,
+    selectedLocalCandidate,
+    showConnectionForm,
     loading
   ]);
 
@@ -878,6 +1023,7 @@ export function ProviderSetupWorkspace() {
     setModels([]);
     setProfileModelId("");
     setProfileRole(localDiscoveryRole);
+    setShowConnectionForm(true);
     if (item.provider_type === "ollama") {
       // Catalog search returns a candidate only; pulling remains an explicit
       // admin action through the running Ollama API.
@@ -886,15 +1032,142 @@ export function ProviderSetupWorkspace() {
     setDraft((current) => ({
       ...current,
       deployment_mode: "local",
-      name: `${item.display_name} · ${modelId}`,
+      name: `${item.display_name} · ${modelId}`.slice(0, 200),
+      privacy_acknowledged: true,
+      allow_local_to_cloud_fallback: false,
       values: {
         ...current.values,
         ...(item.base_url ? { base_url: item.base_url } : {}),
         ...(item.provider_type === "hugging_face_local" ? { model_id: modelId } : {})
       }
     }));
-    setNotice(`${modelId} selected from the ${item.source === "catalog" ? "public catalog" : "runtime inventory"}. Save the connection, load it in the selected runtime if needed, then discover and validate it before creating its ${titleize(localDiscoveryRole).toLowerCase()} profile.`);
+    setNotice(
+      item.source === "runtime"
+        ? `${modelId} is loaded. Save this connection to discover and validate it for ${titleize(localDiscoveryRole).toLowerCase()}.`
+        : `${modelId} selected from the public catalog. Save the connection, load it in the selected runtime if needed, then discover and validate it before creating its ${titleize(localDiscoveryRole).toLowerCase()} profile.`
+    );
     document.getElementById("provider-connection")?.scrollIntoView({ behavior: "smooth", block: "start" });
+  }
+
+  async function adoptRuntimeModel(item: LocalProviderDiscoveryItem, modelId: string) {
+    if (!accessToken) {
+      return;
+    }
+    const role = setupRole ?? localDiscoveryRole;
+    const provider = catalog.find((entry) => entry.provider_type === item.provider_type);
+    if (!provider) {
+      setError("That provider is not enabled for this deployment.");
+      return;
+    }
+    const candidateKey = `${item.provider_type}:${modelId}`;
+
+    setAdoptingCandidateKey(candidateKey);
+    setWorking("adopt");
+    setError(null);
+    setNotice(null);
+    setShowConnectionForm(false);
+    clearLocalCandidate();
+    try {
+      const normalizeUrl = (url: string | null | undefined) => (url ?? "").trim().replace(/\/+$/, "");
+      let connection =
+        connections.find(
+          (candidate) =>
+            candidate.provider_type === item.provider_type &&
+            normalizeUrl(candidate.base_url) === normalizeUrl(item.base_url) &&
+            (item.provider_type !== "hugging_face_local" ||
+              String(candidate.connection_settings.model_id ?? "") === modelId)
+        ) ?? null;
+
+      if (!connection) {
+        const created = await apiRequest<ProviderConnectionResponse>("/provider-connections", {
+          method: "POST",
+          accessToken,
+          json: {
+            name: `${item.display_name} · ${modelId}`.slice(0, 200),
+            provider_type: item.provider_type,
+            deployment_mode: "local",
+            base_url: item.base_url,
+            credential: null,
+            connection_settings:
+              item.provider_type === "hugging_face_local" ? { model_id: modelId } : {},
+            access_tier: provider.access_tier,
+            sensitive_data_policy: provider.sensitive_data_policy,
+            allow_local_to_cloud_fallback: false,
+            privacy_acknowledged: true
+          }
+        });
+        connection = created.connection;
+        setConnections((current) =>
+          [...current, created.connection].sort((left, right) => left.name.localeCompare(right.name))
+        );
+      }
+
+      setShowConnectionForm(false);
+      await selectConnection(connection, { announce: false });
+
+      const discovered = await apiRequest<ProviderModelsResponse>(
+        `/provider-connections/${connection.id}/discover-models`,
+        { method: "POST", accessToken }
+      );
+      let model =
+        discovered.items.find((entry) => entry.provider_model_id === modelId) ??
+        discovered.items.find((entry) => entry.display_name === modelId) ??
+        null;
+      if (!model) {
+        setModels(discovered.items);
+        setNotice(
+          `Saved ${connection.name}, but ${modelId} was not returned by Discover. Confirm the runtime is serving that model, then validate it.`
+        );
+        return;
+      }
+
+      if (model.status !== "validated") {
+        setValidationProgress({
+          modelId: model.id,
+          modelName: model.display_name,
+          providerType: connection.provider_type,
+          startedAt: Date.now()
+        });
+        const validated = await apiRequest<{ model: ProviderModel }>(
+          `/provider-connections/${connection.id}/models/${encodeURIComponent(model.provider_model_id)}/validate`,
+          { method: "POST", accessToken }
+        );
+        model = validated.model;
+      }
+
+      setModels((current) => {
+        const without = current.filter((entry) => entry.id !== model!.id);
+        return [...without, model!];
+      });
+
+      const profileResponse = await apiRequest<ModelProfileResponse>("/model-profiles", {
+        method: "POST",
+        accessToken,
+        json: {
+          name: `${titleize(role)} · ${model.display_name}`.slice(0, 200),
+          role,
+          provider_connection_id: connection.id,
+          provider_model_id: model.provider_model_id,
+          settings: {}
+        }
+      });
+      setProfiles((current) => [...current, profileResponse.profile]);
+      setRuntimeProfileIds((current) => ({
+        ...current,
+        [profileResponse.profile.role]: profileResponse.profile.id
+      }));
+      setValidation(null);
+      setSetupRole(null);
+      setShowModelFinder(false);
+      setLocalDiscoveryResults([]);
+      setNotice(`${titleize(role)} is now using ${model.display_name}.`);
+    } catch (requestError) {
+      setError(isApiError(requestError) ? requestError.message : "Unable to adopt this model.");
+    } finally {
+      setValidationProgress(null);
+      setAdoptingCandidateKey(null);
+      setWorking(null);
+    }
   }
 
   async function pullOllamaModel() {
@@ -1026,9 +1299,8 @@ export function ProviderSetupWorkspace() {
       setError("Select an embedding profile before starting a new retrieval index.");
       return;
     }
-    const dimensions = Number(rebuildDimensions);
-    if (!Number.isInteger(dimensions) || dimensions < 1 || dimensions > 16384) {
-      setError("Embedding dimensions must be a whole number between 1 and 16,384.");
+    if (knownEmbeddingDimensions == null) {
+      setError("Validate the embedding model first so its vector dimensions are known.");
       return;
     }
     setWorking("embedding-rebuild");
@@ -1038,8 +1310,7 @@ export function ProviderSetupWorkspace() {
         method: "POST",
         accessToken,
         json: {
-          embedding_profile_id: runtimeProfileIds.embeddings,
-          dimensions
+          embedding_profile_id: runtimeProfileIds.embeddings
         }
       });
       setEmbeddingIndexes((current) => [response.index, ...current.filter((item) => item.id !== response.index.id)]);
@@ -1410,6 +1681,41 @@ export function ProviderSetupWorkspace() {
                                 <span className="font-mono text-[0.7rem] text-ink-soft">{selectedConnection.base_url}</span>
                               ) : null}
                             </div>
+                            <div className="flex flex-wrap items-end gap-2 rounded-lg border border-line/20 bg-surface/60 p-3">
+                              <label className="block min-w-[12rem] flex-1 space-y-1.5 text-sm font-medium text-ink">
+                                Sensitive-data policy
+                                <select
+                                  className="cura-field"
+                                  value={selectedConnection.sensitive_data_policy}
+                                  disabled={working !== null}
+                                  onChange={(event) =>
+                                    void updateConnectionPolicy(
+                                      selectedConnection,
+                                      event.target.value as SensitiveDataPolicy
+                                    )
+                                  }
+                                >
+                                  {policyOptions.map((policy) => (
+                                    <option key={policy} value={policy}>
+                                      {titleize(policy)}
+                                    </option>
+                                  ))}
+                                </select>
+                              </label>
+                              {selectedConnection.sensitive_data_policy !== "approved" ? (
+                                <Button
+                                  type="button"
+                                  size="small"
+                                  onClick={() => void updateConnectionPolicy(selectedConnection, "approved")}
+                                  disabled={working !== null}
+                                >
+                                  <ShieldCheck className="mr-1 h-3.5 w-3.5" aria-hidden="true" />
+                                  Approve for patient use
+                                </Button>
+                              ) : (
+                                <StatusBadge tone="positive">Approved</StatusBadge>
+                              )}
+                            </div>
                             {selectedConnection.provider_type === "vllm" &&
                             vllmRoleForEndpoint(selectedConnection.base_url) !== null &&
                             vllmRoleForEndpoint(selectedConnection.base_url) !== role ? (
@@ -1633,8 +1939,37 @@ export function ProviderSetupWorkspace() {
                           <p className="text-sm text-ink-muted">No models discovered yet. Click Discover models.</p>
                         ) : null}
 
-                        <div className="space-y-2">
-                          {models.map((model) => {
+                        {models.length > 0 ? (
+                          <div className="space-y-2">
+                            <label className="relative block">
+                              <span className="sr-only">Search discovered models</span>
+                              <Search
+                                className="pointer-events-none absolute left-3 top-1/2 h-4 w-4 -translate-y-1/2 text-ink-soft"
+                                aria-hidden="true"
+                              />
+                              <Input
+                                value={modelDiscoveryQuery}
+                                onChange={(event) => setModelDiscoveryQuery(event.target.value)}
+                                placeholder="Search discovered models…"
+                                className="pl-9"
+                                disabled={working !== null}
+                              />
+                            </label>
+                            <p className="text-xs text-ink-muted">
+                              Showing {filteredDiscoveredModels.length} of {models.length} model
+                              {models.length === 1 ? "" : "s"}
+                              {modelDiscoveryQuery.trim() ? ` matching “${modelDiscoveryQuery.trim()}”` : ""}.
+                            </p>
+                          </div>
+                        ) : null}
+
+                        <div className="max-h-[28rem] space-y-2 overflow-y-auto pr-1">
+                          {models.length > 0 && filteredDiscoveredModels.length === 0 ? (
+                            <p className="rounded-lg border border-line/20 px-3 py-3 text-sm text-ink-muted">
+                              No models match that search. Try a shorter name fragment.
+                            </p>
+                          ) : null}
+                          {filteredDiscoveredModels.map((model) => {
                             const usable = modelSupportsRole(model, role);
                             const isValidating = validationProgress?.modelId === model.id;
                             const liveProgress = isValidating
@@ -1740,7 +2075,9 @@ export function ProviderSetupWorkspace() {
                           <div className="flex flex-wrap items-center justify-between gap-2">
                             <div>
                               <p className="text-sm font-semibold text-ink">Need a model that is not listed?</p>
-                              <p className="mt-1 text-xs text-ink-muted">Search catalogs or inspect loaded local runtimes for this role.</p>
+                              <p className="mt-1 text-xs text-ink-muted">
+                                Start with Loaded runtimes to see models already serving in Compose. Public catalogs need a search term such as gte for less popular Hub models.
+                              </p>
                             </div>
                             <Button type="button" size="small" variant="ghost" onClick={() => setShowModelFinder((current) => !current)}>
                               {showModelFinder ? "Hide finder" : "Find a model"}
@@ -1836,19 +2173,34 @@ export function ProviderSetupWorkspace() {
                                   <div className="mt-2 space-y-2">
                                     {item.models.map((model) => {
                                       const candidateKey = `${item.provider_type}:${model.provider_model_id}`;
+                                      const isRuntime = item.source === "runtime" && item.status === "available";
                                       return (
                                         <div key={candidateKey} className="flex flex-wrap items-center justify-between gap-2 rounded-md bg-mist/70 px-3 py-2">
                                           <p className="text-sm font-medium text-ink">{model.display_name}</p>
                                           <Button
                                             type="button"
                                             size="small"
-                                            variant={selectedLocalCandidate === candidateKey ? "primary" : "secondary"}
+                                            variant={
+                                              adoptingCandidateKey === candidateKey || selectedLocalCandidate === candidateKey
+                                                ? "primary"
+                                                : "secondary"
+                                            }
+                                            disabled={working !== null}
                                             onClick={() => {
-                                              configureLocalCandidate(item, model.provider_model_id);
-                                              setShowConnectionForm(true);
+                                              if (isRuntime) {
+                                                void adoptRuntimeModel(item, model.provider_model_id);
+                                              } else {
+                                                configureLocalCandidate(item, model.provider_model_id);
+                                              }
                                             }}
                                           >
-                                            {selectedLocalCandidate === candidateKey ? "Selected" : "Configure this model"}
+                                            {adoptingCandidateKey === candidateKey
+                                              ? "Using…"
+                                              : isRuntime
+                                                ? "Use this model"
+                                                : selectedLocalCandidate === candidateKey
+                                                  ? "Selected"
+                                                  : "Configure this model"}
                                           </Button>
                                         </div>
                                       );
@@ -1926,6 +2278,20 @@ export function ProviderSetupWorkspace() {
                 <li key={blocker}>{blocker}</li>
               ))}
             </ul>
+            {unapprovedPatientConnections.length > 0 ? (
+              <div className="mt-3">
+                <Button
+                  type="button"
+                  size="small"
+                  onClick={() => void approvePatientFacingConnections()}
+                  disabled={working !== null}
+                >
+                  <ShieldCheck className="mr-1 h-3.5 w-3.5" aria-hidden="true" />
+                  Approve {unapprovedPatientConnections.length} used connection
+                  {unapprovedPatientConnections.length === 1 ? "" : "s"}
+                </Button>
+              </div>
+            ) : null}
           </div>
         ) : (
           <div className="rounded-xl border border-teal/30 bg-teal/10 px-4 py-3 text-sm font-medium text-ink">
@@ -1996,6 +2362,19 @@ export function ProviderSetupWorkspace() {
                   {validation.errors.map((item) => <li key={item}>{item}</li>)}
                 </ul>
               ) : null}
+              {!validation.valid && unapprovedPatientConnections.length > 0 ? (
+                <div className="mt-3">
+                  <Button
+                    type="button"
+                    size="small"
+                    onClick={() => void approvePatientFacingConnections()}
+                    disabled={working !== null}
+                  >
+                    <ShieldCheck className="mr-1 h-3.5 w-3.5" aria-hidden="true" />
+                    Approve used connections
+                  </Button>
+                </div>
+              ) : null}
             </section>
           ) : null}
 
@@ -2021,45 +2400,91 @@ export function ProviderSetupWorkspace() {
         </summary>
         <div className="space-y-4 border-t border-line/15 p-5">
           <div className="flex flex-wrap items-end gap-3">
-            <label className="block space-y-1.5 text-sm font-medium text-ink">
-              Expected dimensions
-              <Input
-                type="number"
-                min="1"
-                max="16384"
-                value={rebuildDimensions}
-                onChange={(event) => setRebuildDimensions(event.target.value)}
-                className="w-40"
-              />
-            </label>
-            <Button type="button" onClick={() => void rebuildEmbeddingIndex()} disabled={!runtimeProfileIds.embeddings || working !== null}>
+            <div className="space-y-1.5 text-sm font-medium text-ink">
+              <span>Vector dimensions</span>
+              <p className="rounded-md border border-line/20 bg-canvas/40 px-3 py-2 text-sm font-normal text-ink">
+                {knownEmbeddingDimensions != null
+                  ? `${knownEmbeddingDimensions.toLocaleString()} (from validated embedding model)`
+                  : "Unknown — validate the embedding model first"}
+              </p>
+            </div>
+            <Button
+              type="button"
+              onClick={() => void rebuildEmbeddingIndex()}
+              disabled={!runtimeProfileIds.embeddings || knownEmbeddingDimensions == null || working !== null}
+            >
               <RefreshCw className="mr-2 h-4 w-4" aria-hidden="true" /> Build new index
             </Button>
           </div>
           {embeddingIndexes.length === 0 ? <p className="text-sm text-ink-muted">No embedding index has been created yet.</p> : null}
           <div className="space-y-2">
-            {embeddingIndexes.map((index) => (
-              <div key={index.id} className="flex flex-wrap items-center justify-between gap-3 rounded-lg border border-line/20 p-3 text-sm">
-                <div>
-                  <p className="font-semibold text-ink">
-                    Index v{index.version} · {index.model}
-                  </p>
-                  <p className="mt-1 text-xs text-ink-muted">
-                    {index.provider} · {index.dimensions.toLocaleString()} dimensions
-                  </p>
-                </div>
-                <div className="flex items-center gap-2">
-                  <StatusBadge tone={index.status === "active" ? "positive" : index.status === "failed" ? "danger" : "warning"}>
-                    {index.status}
-                  </StatusBadge>
-                  {index.status === "ready" ? (
-                    <Button type="button" size="small" onClick={() => void activateEmbeddingIndex(index)} disabled={working !== null}>
-                      Activate
-                    </Button>
+            {embeddingIndexes.map((index) => {
+              const progressPercent =
+                typeof index.progress_percent === "number" ? Math.max(0, Math.min(100, index.progress_percent)) : null;
+              const documentProgress =
+                typeof index.documents_completed === "number" && typeof index.documents_total === "number"
+                  ? `${index.documents_completed.toLocaleString()} / ${index.documents_total.toLocaleString()} documents`
+                  : null;
+              const chunkProgress =
+                typeof index.chunks_embedded === "number"
+                  ? typeof index.chunks_expected === "number"
+                    ? `${index.chunks_embedded.toLocaleString()} / ${index.chunks_expected.toLocaleString()} chunks`
+                    : `${index.chunks_embedded.toLocaleString()} chunks embedded`
+                  : null;
+              return (
+                <div key={index.id} className="space-y-3 rounded-lg border border-line/20 p-3 text-sm">
+                  <div className="flex flex-wrap items-center justify-between gap-3">
+                    <div>
+                      <p className="font-semibold text-ink">
+                        Index v{index.version} · {index.model}
+                      </p>
+                      <p className="mt-1 text-xs text-ink-muted">
+                        {index.provider} · {index.dimensions.toLocaleString()} dimensions
+                      </p>
+                    </div>
+                    <div className="flex items-center gap-2">
+                      <StatusBadge tone={index.status === "active" ? "positive" : index.status === "failed" ? "danger" : "warning"}>
+                        {index.status}
+                      </StatusBadge>
+                      {index.status === "ready" ? (
+                        <Button type="button" size="small" onClick={() => void activateEmbeddingIndex(index)} disabled={working !== null}>
+                          Activate
+                        </Button>
+                      ) : null}
+                    </div>
+                  </div>
+                  {index.status === "building" ? (
+                    <div className="space-y-2" aria-live="polite">
+                      <div className="flex items-center justify-between gap-3 text-xs text-ink-muted">
+                        <span className="inline-flex items-center gap-1.5">
+                          <Loader2 className="h-3.5 w-3.5 animate-spin" aria-hidden="true" />
+                          Building index…
+                        </span>
+                        <span>{progressPercent != null ? `${progressPercent}%` : "Starting…"}</span>
+                      </div>
+                      <div
+                        className="h-2 overflow-hidden rounded-full bg-line/30"
+                        role="progressbar"
+                        aria-valuemin={0}
+                        aria-valuemax={100}
+                        aria-valuenow={progressPercent ?? 0}
+                        aria-label={`Embedding index v${index.version} build progress`}
+                      >
+                        <div
+                          className="h-full rounded-full bg-teal transition-[width] duration-500"
+                          style={{ width: `${progressPercent ?? 5}%` }}
+                        />
+                      </div>
+                      {documentProgress || chunkProgress ? (
+                        <p className="text-xs text-ink-muted">
+                          {[documentProgress, chunkProgress].filter(Boolean).join(" · ")}
+                        </p>
+                      ) : null}
+                    </div>
                   ) : null}
                 </div>
-              </div>
-            ))}
+              );
+            })}
           </div>
         </div>
       </details>

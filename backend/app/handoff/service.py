@@ -255,6 +255,57 @@ def create_agent_message(
     return message
 
 
+def continue_with_ai(
+    session: Session,
+    *,
+    conversation: Conversation,
+    patient: User,
+    request_id: str | None = None,
+    trace_id: str | None = None,
+) -> tuple[Conversation, HandoffEvent]:
+    """Let a patient dismiss an unclaimed handoff and keep talking to the AI."""
+
+    if conversation.user_id != patient.id:
+        raise HandoffTransitionError("Only the conversation patient may continue with AI")
+    if conversation.state not in {
+        ConversationState.ESCALATION_REQUESTED,
+        ConversationState.HUMAN_QUEUED,
+    }:
+        raise HandoffTransitionError(
+            "AI can only be resumed before a representative claims the conversation"
+        )
+    if conversation.assigned_agent_id is not None:
+        raise HandoffConflictError("A representative already owns this conversation")
+
+    prior = ConversationState(conversation.state)
+    conversation.state = ConversationState.AI_ACTIVE
+    conversation.handoff_reason = None
+    conversation.assigned_agent_id = None
+    conversation.version += 1
+    event = _event(
+        session,
+        conversation=conversation,
+        previous_state=prior,
+        new_state=ConversationState.AI_ACTIVE,
+        actor=patient,
+        reason="patient_continued_with_ai",
+        request_id=request_id,
+        trace_id=trace_id,
+    )
+    record_audit_event(
+        session,
+        action="conversation.patient_continued_with_ai",
+        resource_type="conversation",
+        resource_id=conversation.id,
+        actor_id=patient.id,
+        request_id=request_id,
+        trace_id=trace_id,
+        metadata={"previous_state": prior.value},
+    )
+    session.flush()
+    return conversation, event
+
+
 def return_to_ai(
     session: Session,
     *,

@@ -303,6 +303,48 @@ async def test_local_catalog_discovery_searches_selected_framework_without_runti
     assert item.models[0].source == "catalog"
 
 
+@pytest.mark.asyncio
+async def test_local_catalog_discovery_prepends_configured_embedding_default(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    monkeypatch.setattr(
+        "app.api.v1.providers.get_settings",
+        lambda: Settings(
+            local_runtime_allowlist="vllm",
+            local_embedding_model="Alibaba-NLP/gte-Qwen2-1.5B-instruct",
+        ),
+    )
+
+    async def fake_catalog_search(
+        *, framework: str, role: ProviderRole, query: str
+    ) -> tuple[ProviderType, list[ProviderModel]]:
+        del framework, role, query
+        return ProviderType.VLLM, [
+            ProviderModel(
+                model_id="BAAI/bge-small-en-v1.5",
+                display_name="BAAI/bge-small-en-v1.5",
+                capabilities=ModelCapabilities(
+                    embeddings=True, capability_source=CapabilitySource.PROVIDER_METADATA
+                ),
+            )
+        ]
+
+    monkeypatch.setattr("app.api.v1.providers.search_catalog", fake_catalog_search)
+    response = await discover_local_provider_models(
+        LocalProviderDiscoveryRequest(
+            source="catalog",
+            framework="vllm",
+            role="embeddings",
+        ),
+        cast(object, None),
+    )
+
+    assert [model.provider_model_id for model in response.items[0].models] == [
+        "Alibaba-NLP/gte-Qwen2-1.5B-instruct",
+        "BAAI/bge-small-en-v1.5",
+    ]
+
+
 def test_infinity_connection_uses_the_native_v2_adapter_and_upgrades_legacy_url(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:

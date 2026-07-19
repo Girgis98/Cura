@@ -119,9 +119,19 @@ def provider_model_public(model: ProviderModelRecord) -> ProviderModelPublic:
     )
 
 
-def model_profile_public(profile: ModelProfile) -> ModelProfilePublic:
+def model_profile_public(profile: ModelProfile, session: Session | None = None) -> ModelProfilePublic:
     """Return the public model-profile contract."""
 
+    embedding_dimensions: int | None = None
+    if session is not None and profile.role.value == "embeddings":
+        model = session.scalar(
+            select(ProviderModelRecord).where(
+                ProviderModelRecord.provider_connection_id == profile.provider_connection_id,
+                ProviderModelRecord.provider_model_id == profile.provider_model_id,
+            )
+        )
+        if model is not None:
+            embedding_dimensions = model.embedding_dimensions
     return ModelProfilePublic(
         id=profile.id,
         name=profile.name,
@@ -130,6 +140,7 @@ def model_profile_public(profile: ModelProfile) -> ModelProfilePublic:
         provider_model_id=profile.provider_model_id,
         settings=profile.settings_json,
         is_enabled=profile.is_enabled,
+        embedding_dimensions=embedding_dimensions,
         created_at=profile.created_at,
         updated_at=profile.updated_at,
     )

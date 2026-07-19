@@ -28,6 +28,7 @@ from app.handoff.service import (
     HandoffTransitionError,
     claim_conversation,
     close_conversation,
+    continue_with_ai,
     create_agent_message,
     request_handoff,
     return_to_ai,
@@ -360,6 +361,42 @@ def request_patient_handoff(
     except HandoffTransitionError as error:
         raise HTTPException(status_code=409, detail=str(error)) from error
     stream_registry.cancel_conversation(conversation_id)
+    session.commit()
+    return HandoffResponse(
+        conversation=conversation_public(session, conversation),
+        handoff_event=_handoff_event_public(event),
+    )
+
+
+@router.post(
+    "/conversations/{conversation_id}/handoff/continue-with-ai",
+    response_model=HandoffResponse,
+)
+def continue_patient_with_ai(
+    conversation_id: str,
+    request: Request,
+    current_user: PatientOnly,
+    session: DbSession,
+) -> HandoffResponse:
+    """Dismiss an unclaimed handoff so the patient can keep talking to the AI."""
+
+    try:
+        conversation = _patient_conversation_with_current_space_access(
+            session,
+            conversation_id=conversation_id,
+            current_user=current_user,
+        )
+        conversation, event = continue_with_ai(
+            session,
+            conversation=conversation,
+            patient=current_user,
+            request_id=_request_id(request),
+            trace_id=_trace_id(request),
+        )
+    except (ConversationAccessError, KnowledgeBaseAccessError, LookupError) as error:
+        raise _not_found_or_forbidden(error) from error
+    except (HandoffConflictError, HandoffTransitionError) as error:
+        raise HTTPException(status_code=409, detail=str(error)) from error
     session.commit()
     return HandoffResponse(
         conversation=conversation_public(session, conversation),

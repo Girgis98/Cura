@@ -685,8 +685,28 @@ def validate_runtime_configuration(
     if embedding is None:
         index_status = None
     elif active_index is None:
-        errors.append("A completed embedding index is required before activation")
-        index_status = None
+        ready_index = session.scalar(
+            select(EmbeddingIndex).where(EmbeddingIndex.status == EmbeddingIndexStatus.READY)
+        )
+        if ready_index is not None:
+            errors.append(
+                f"Embedding index v{ready_index.version} is ready — activate it in Advanced before going live"
+            )
+            index_status = ready_index.status.value
+        else:
+            building_index = session.scalar(
+                select(EmbeddingIndex).where(
+                    EmbeddingIndex.status == EmbeddingIndexStatus.BUILDING
+                )
+            )
+            if building_index is not None:
+                errors.append(
+                    f"Embedding index v{building_index.version} is still building — wait for it to finish, then activate it"
+                )
+                index_status = building_index.status.value
+            else:
+                errors.append("A completed embedding index is required before activation")
+                index_status = None
     else:
         index_status = active_index.status.value
         embedding_connection = _connection_for_profile(session, embedding)

@@ -57,9 +57,9 @@ private-space grant cannot be bypassed through an old conversation.
 
 ## Human handoff
 
-Safety rules, explicit requests, unsupported evidence, and operational failures
-can invoke the application-owned handoff action. The persisted state machine
-is:
+Safety rules, explicit requests, blocked model output, and operational failures
+can invoke the application-owned handoff action. Missing knowledge-base evidence
+abstains without escalating. The persisted state machine is:
 
 ```text
 AI_ACTIVE -> ESCALATION_REQUESTED -> HUMAN_QUEUED -> HUMAN_ACTIVE
@@ -67,8 +67,9 @@ HUMAN_ACTIVE -> RETURN_TO_AI_REQUESTED -> AI_ACTIVE
 any state -> CLOSED
 ```
 
-The patient sees an immediate safety response for urgent language and a queue
-acknowledgement for ordinary escalation. Agents see a queue, preserved
+While a handoff is still unclaimed, the patient may dismiss it and continue with
+the AI. The patient sees an immediate safety response for urgent language and a
+queue acknowledgement for ordinary escalation. Agents see a queue, preserved
 transcript, cited sources, escalation reason, ownership history, and audit
 events. A conditional database update makes claiming atomic; a competing
 claim receives a conflict. Claiming cancels active in-process streams, and the

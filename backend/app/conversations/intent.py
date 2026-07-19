@@ -62,8 +62,14 @@ _INTENT_PATTERNS: tuple[tuple[ConversationIntent, tuple[re.Pattern[str], ...]], 
     (
         ConversationIntent.CAPABILITIES,
         (
-            re.compile(r"^(?:what can you do|how can you help|what are you able to do)$"),
-            re.compile(r"^(?:what kind of help can you provide|what is this assistant for)$"),
+            re.compile(
+                r"^(?:what can (?:you|u) do|how can (?:you|u) help(?: me)?(?: with)?"
+                r"|what are you able to do)$"
+            ),
+            re.compile(
+                r"^(?:what can (?:you|u) help(?: me)?(?: with)?"
+                r"|what kind of help can you provide|what is this assistant for)$"
+            ),
         ),
     ),
     (

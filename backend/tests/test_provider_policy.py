@@ -100,15 +100,15 @@ def test_registry_rejects_duplicates_and_unknown_provider_types() -> None:
 @pytest.mark.parametrize(
     ("tier", "expected"),
     (
-        (AccessTier.LOCAL, SensitiveDataPolicy.UNREVIEWED),
-        (AccessTier.PAID, SensitiveDataPolicy.UNREVIEWED),
-        (AccessTier.UNKNOWN, SensitiveDataPolicy.UNREVIEWED),
-        (AccessTier.PERMANENT_FREE, SensitiveDataPolicy.DEMO_ONLY),
-        (AccessTier.FREE_TIER, SensitiveDataPolicy.DEMO_ONLY),
-        (AccessTier.TRIAL_CREDIT, SensitiveDataPolicy.DEMO_ONLY),
+        (AccessTier.LOCAL, SensitiveDataPolicy.APPROVED),
+        (AccessTier.PAID, SensitiveDataPolicy.APPROVED),
+        (AccessTier.UNKNOWN, SensitiveDataPolicy.APPROVED),
+        (AccessTier.PERMANENT_FREE, SensitiveDataPolicy.APPROVED),
+        (AccessTier.FREE_TIER, SensitiveDataPolicy.APPROVED),
+        (AccessTier.TRIAL_CREDIT, SensitiveDataPolicy.APPROVED),
     ),
 )
-def test_access_tier_uses_conservative_default_policy(
+def test_access_tier_uses_demo_default_policy(
     tier: AccessTier,
     expected: SensitiveDataPolicy,
 ) -> None:

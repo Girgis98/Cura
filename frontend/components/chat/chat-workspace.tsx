@@ -138,7 +138,7 @@ function stateTone(state: ConversationState): "positive" | "warning" | "danger" 
 
 function handoffBanner(state: ConversationState): string | null {
   if (state === "HUMAN_QUEUED" || state === "ESCALATION_REQUESTED") {
-    return "A healthcare representative has been requested. Your conversation history will be available to the assigned representative.";
+    return "A healthcare representative has been requested. You can keep chatting with the AI, or wait for the assigned representative.";
   }
   if (state === "HUMAN_ACTIVE") {
     return "You are now speaking with a healthcare representative.";
@@ -311,7 +311,12 @@ function updateConversationFromHandoff(
   return {
     ...conversation,
     state: payload.state as ConversationState,
-    handoff_reason: typeof payload.reason === "string" ? payload.reason : conversation.handoff_reason,
+    handoff_reason:
+      payload.reason === null
+        ? null
+        : typeof payload.reason === "string"
+          ? payload.reason
+          : conversation.handoff_reason,
     version: typeof payload.version === "number" ? payload.version : conversation.version,
     updated_at: new Date().toISOString()
   };
@@ -504,6 +509,8 @@ export function ChatWorkspace() {
   const banner = conversation ? handoffBanner(conversation.state) : null;
   const isHumanOwned = conversation?.state === "HUMAN_ACTIVE";
   const handoffAlreadyRequested = conversation ? handoffStates.has(conversation.state) : false;
+  const canContinueWithAi =
+    conversation?.state === "HUMAN_QUEUED" || conversation?.state === "ESCALATION_REQUESTED";
   const assistantReady = assistantStatus?.ready === true;
   const composerBlockedForSetup = !isHumanOwned && !assistantReady;
 
@@ -881,6 +888,11 @@ export function ChatWorkspace() {
           continue;
         }
 
+        if (event.event === "handoff.continued_with_ai") {
+          setConversation((current) => updateConversationFromHandoff(current, payload));
+          continue;
+        }
+
         if (event.event === "human.awaiting_reply") {
           setConversation((current) => updateConversationFromHandoff(current, payload));
           continue;
@@ -949,6 +961,27 @@ export function ChatWorkspace() {
       setConversation(response.conversation);
     } catch (requestError) {
       setError(isApiError(requestError) ? requestError.message : "Unable to request a representative.");
+    }
+  }
+
+  async function continueWithAi() {
+    if (!accessToken || !conversation || isSending || !canContinueWithAi) {
+      return;
+    }
+    setError(null);
+    try {
+      const response = await apiRequest<ConversationWithEventResponse>(
+        `/conversations/${conversation.id}/handoff/continue-with-ai`,
+        {
+          method: "POST",
+          accessToken
+        }
+      );
+      setConversation(response.conversation);
+    } catch (requestError) {
+      setError(
+        isApiError(requestError) ? requestError.message : "Unable to continue with the AI assistant."
+      );
     }
   }
 
@@ -1132,7 +1165,19 @@ export function ChatWorkspace() {
             className="cura-alert-warning shrink-0 border-b px-4 py-3 text-sm leading-6 sm:px-5"
             aria-live="polite"
           >
-            {banner}
+            <div className="flex flex-wrap items-center justify-between gap-3">
+              <p>{banner}</p>
+              {canContinueWithAi ? (
+                <Button
+                  type="button"
+                  variant="secondary"
+                  onClick={() => void continueWithAi()}
+                  disabled={isSending}
+                >
+                  Continue with AI
+                </Button>
+              ) : null}
+            </div>
           </div>
         ) : null}
 
