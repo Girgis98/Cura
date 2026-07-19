@@ -198,9 +198,7 @@ async def test_local_runtime_discovery_honors_framework_and_generation_role(
     assert [item.display_name for item in response.items] == ["vLLM · generation"]
     assert response.items[0].framework == "vllm"
     assert response.items[0].roles == ["generation"]
-    assert [model.provider_model_id for model in response.items[0].models] == [
-        "Qwen/Qwen3.5-0.8B"
-    ]
+    assert [model.provider_model_id for model in response.items[0].models] == ["Qwen/Qwen3.5-0.8B"]
     assert seen_urls == ["http://vllm-chat:8000/v1"]
 
 

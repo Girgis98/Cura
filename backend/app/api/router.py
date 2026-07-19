@@ -7,6 +7,7 @@ from app.api.v1 import (
     documents,
     health,
     knowledge_bases,
+    playground,
     providers,
     retrieval,
     roles,
@@ -20,6 +21,7 @@ api_router.include_router(roles.router)
 api_router.include_router(users.router)
 api_router.include_router(audit.router)
 api_router.include_router(conversations.router)
+api_router.include_router(playground.router)
 api_router.include_router(knowledge_bases.router)
 api_router.include_router(documents.router)
 api_router.include_router(retrieval.router)

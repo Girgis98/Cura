@@ -26,6 +26,7 @@ from app.models.enums import (
     AccessTier,
     ActorType,
     ConversationState,
+    ConversationType,
     DeploymentMode,
     DocumentStatus,
     EmbeddingIndexStatus,
@@ -212,8 +213,13 @@ class Conversation(Timestamped, Base):
     user_id: Mapped[str] = mapped_column(
         ForeignKey("users.id", ondelete="RESTRICT"), nullable=False
     )
-    knowledge_base_id: Mapped[str] = mapped_column(
-        ForeignKey("knowledge_bases.id", ondelete="RESTRICT"), nullable=False
+    knowledge_base_id: Mapped[str | None] = mapped_column(
+        ForeignKey("knowledge_bases.id", ondelete="RESTRICT"), nullable=True
+    )
+    conversation_type: Mapped[ConversationType] = mapped_column(
+        SqlEnum(ConversationType, name="conversation_type", values_callable=_enum_values),
+        nullable=False,
+        default=ConversationType.PATIENT,
     )
     state: Mapped[ConversationState] = mapped_column(
         SqlEnum(ConversationState, name="conversation_state", values_callable=_enum_values),
@@ -224,6 +230,16 @@ class Conversation(Timestamped, Base):
         ForeignKey("users.id", ondelete="SET NULL"), nullable=True
     )
     summary_json: Mapped[dict[str, object]] = mapped_column(JSON, nullable=False, default=dict)
+    system_prompt: Mapped[str | None] = mapped_column(Text, nullable=True)
+    memory_summary: Mapped[str | None] = mapped_column(Text, nullable=True)
+    memory_summarized_through_message_id: Mapped[str | None] = mapped_column(
+        String(36), nullable=True
+    )
+    memory_summary_version: Mapped[int] = mapped_column(Integer, nullable=False, default=0)
+    provider_connection_id: Mapped[str | None] = mapped_column(
+        ForeignKey("provider_connections.id", ondelete="SET NULL"), nullable=True
+    )
+    provider_model_id: Mapped[str | None] = mapped_column(String(255), nullable=True)
     safety_level: Mapped[SafetyLevel] = mapped_column(
         SqlEnum(SafetyLevel, name="safety_level", values_callable=_enum_values),
         nullable=False,

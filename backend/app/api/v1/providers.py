@@ -493,6 +493,7 @@ async def discover_local_provider_models(
             continue
 
         role_targets: list[str | None]
+        targets: list[tuple[str, str, str | None, str | None]]
         if descriptor.provider_type is ProviderType.VLLM:
             role_targets = [requested_role] if requested_role else list(_VLLM_ROLE_ENDPOINTS)
             targets = [
@@ -518,9 +519,7 @@ async def discover_local_provider_models(
         for target_type, display_name, base_url, assumed_role in targets:
             matched_role = assumed_role or requested_role
             item_roles = (
-                [matched_role]
-                if matched_role
-                else sorted(role.value for role in descriptor.roles)
+                [matched_role] if matched_role else sorted(role.value for role in descriptor.roles)
             )
             connection = ProviderConnection(
                 name=f"local-discovery-{uuid4().hex}",

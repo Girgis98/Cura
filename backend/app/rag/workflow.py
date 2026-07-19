@@ -18,7 +18,14 @@ import structlog
 from sqlalchemy.orm import Session
 
 from app.audit.service import record_audit_event
-from app.conversations.intent import classify_message_intent
+from app.conversations.intent import IntentOutcome, knowledge_query_outcome
+from app.conversations.memory import (
+    ConversationMemoryError,
+    ConversationMemoryManager,
+    ModelConfig,
+    display_content_for_memory,
+)
+from app.conversations.playground import resolve_model_config
 from app.conversations.service import create_patient_message, visible_messages
 from app.core.config import get_settings
 from app.models.domain import (
@@ -51,6 +58,7 @@ from app.observability.metrics import (
 )
 from app.providers.base import (
     ChatMessage,
+    ChatMessageRole,
     EmbeddingSettings,
     GenerationEventType,
     GenerationSettings,
@@ -93,6 +101,8 @@ from app.safety import (
     detect_prompt_injection,
     evaluate_generated_output,
     evaluate_user_message,
+    format_untrusted_evidence,
+    format_untrusted_user_message,
 )
 from app.security import EndpointValidationError
 
@@ -375,6 +385,50 @@ async def _decompose_retrieval_queries(
             return [retrieval_query]
 
 
+async def _classify_message_intent_llm(
+    *,
+    adapter: Any,
+    profile: ModelProfile,
+    provider: str,
+    user_content: str,
+    recent_context: list[dict[str, object]],
+) -> IntentOutcome:
+    """Classify chat intent with the active generation model.
+
+    Temporary stand-in until dedicated routing and guardrails model profiles
+    are integrated. Fail open to knowledge_query so retrieval still runs.
+    """
+
+    with application_stage_span(
+        "conversation.intent",
+        attributes={"cura.prompt_version": prompting.INTENT_CLASSIFICATION_PROMPT_VERSION},
+    ) as intent_span:
+        try:
+            raw, _ = await _collect_generation(
+                adapter=adapter,
+                profile=profile,
+                provider=provider,
+                messages=prompting.build_intent_classification_messages(
+                    user_content=user_content,
+                    recent_context=recent_context,
+                ),
+                cancel_event=threading.Event(),
+                settings=prompting.intent_classification_settings(profile),
+                prompt_version=prompting.INTENT_CLASSIFICATION_PROMPT_VERSION,
+            )
+            intent = prompting.parse_intent_classification(raw or "")
+            intent_span.set_attributes({"cura.intent": intent.category.value})
+            intent_span.set_outcome(
+                "handled" if intent.handled_without_retrieval else "knowledge_query"
+            )
+            return intent
+        except (EndpointValidationError, ProviderConfigurationError, ProviderError):
+            intent = knowledge_query_outcome()
+            intent_span.set_attributes({"cura.intent": intent.category.value})
+            intent_span.set_outcome("fallback")
+            return intent
+
+
 def _conversation_is_ai_owned(session: Session, conversation: Conversation) -> bool:
     session.refresh(conversation)
     return conversation.state == ConversationState.AI_ACTIVE
@@ -448,6 +502,117 @@ def _runtime_parts(
     return profile, connection
 
 
+def _make_memory_summarizer(
+    *,
+    adapter: Any,
+    profile: ModelProfile,
+    provider: str,
+    cancel_event: threading.Event,
+) -> Any:
+    async def summarize(prompt_version: str, messages: list[ChatMessage]) -> str:
+        settings = GenerationSettings(
+            temperature=0.0,
+            max_output_tokens=get_settings().conversation_memory_summary_max_tokens,
+            timeout_seconds=30.0,
+            retries=0,
+            prefer_structured_output=False,
+        )
+        raw, _ = await _collect_generation(
+            adapter=adapter,
+            profile=profile,
+            provider=provider,
+            messages=messages,
+            cancel_event=cancel_event,
+            settings=settings,
+            prompt_version=prompt_version,
+        )
+        if not raw or not raw.strip():
+            raise ConversationMemoryError(
+                "SUMMARIZATION_FAILED",
+                "The summarization model returned an empty summary.",
+            )
+        return raw.strip()
+
+    return summarize
+
+
+def _history_from_prepared(messages: list[ChatMessage]) -> list[ChatMessage]:
+    """Return prior user/assistant turns, excluding the trailing user message."""
+
+    history = [
+        item for item in messages if item.role in {ChatMessageRole.USER, ChatMessageRole.ASSISTANT}
+    ]
+    if history and history[-1].role is ChatMessageRole.USER:
+        return history[:-1]
+    return history
+
+
+async def _prepare_patient_generation_messages(
+    *,
+    session: Session,
+    conversation: Conversation,
+    adapter: Any,
+    profile: ModelProfile,
+    connection: ProviderConnection,
+    user_content: str,
+    evidence: dict[str, str],
+    cancel_event: threading.Event,
+    patient_message_id: str | None = None,
+    repair: bool = False,
+) -> list[ChatMessage]:
+    """Build grounded generation messages through the shared memory manager."""
+
+    correction = (
+        "Your previous result was invalid. Return only a valid JSON object matching the schema, "
+        "and cite only provided source IDs."
+        if repair
+        else ""
+    )
+    final_user = (
+        f"{format_untrusted_user_message(user_content)}\n\n"
+        f"{format_untrusted_evidence(evidence)}\n\n"
+        f"{correction}"
+    ).strip()
+    model_config = resolve_model_config(
+        session,
+        connection=connection,
+        model_id=profile.provider_model_id,
+        profile=profile,
+    )
+    # Prefer profile max_output_tokens for reserved budget when configured.
+    if model_config.reserved_output_tokens is None:
+        model_config = ModelConfig(
+            provider=model_config.provider,
+            model_id=model_config.model_id,
+            context_window_tokens=model_config.context_window_tokens,
+            reserved_output_tokens=prompting.generation_settings(profile).max_output_tokens,
+            tokenizer_encoding=model_config.tokenizer_encoding,
+        )
+    memory = ConversationMemoryManager(session)
+    prepared = await memory.build_context(
+        conversation=conversation,
+        system_prompt=prompting.build_generation_system_prompt(),
+        new_user_message=final_user,
+        model_config=model_config,
+        summarize=_make_memory_summarizer(
+            adapter=adapter,
+            profile=profile,
+            provider=connection.provider_type,
+            cancel_event=cancel_event,
+        ),
+        expected_version=conversation.version,
+        exclude_trailing_user_message=True,
+        exclude_message_ids={patient_message_id} if patient_message_id else None,
+    )
+    return prompting.build_messages(
+        user_content=user_content,
+        evidence=evidence,
+        repair=repair,
+        conversation_summary=prepared.conversation_summary,
+        history_messages=_history_from_prepared(prepared.messages),
+    )
+
+
 def _patient_retrieval_scope(*, user: User, conversation: Conversation) -> RetrievalScope:
     """Return the server-owned evidence boundary for a patient request.
 
@@ -459,6 +624,10 @@ def _patient_retrieval_scope(*, user: User, conversation: Conversation) -> Retri
     """
 
     del user
+    if conversation.knowledge_base_id is None:
+        return RetrievalScope(
+            knowledge_base_ids=frozenset(), access_policies=frozenset({"default"})
+        )
     return RetrievalScope(
         knowledge_base_ids=frozenset({conversation.knowledge_base_id}),
         access_policies=frozenset({"default"}),
@@ -757,40 +926,6 @@ async def stream_conversation_response(
         "safety.completed",
         {"category": None, "urgency": "none", "escalation_recommended": False, "emergency": False},
     )
-    with application_stage_span("conversation.intent") as intent_span:
-        intent = classify_message_intent(content)
-        intent_span.set_attributes({"cura.intent": intent.category.value})
-        intent_span.set_outcome(
-            "handled" if intent.handled_without_retrieval else "knowledge_query"
-        )
-    yield WorkflowEvent("intent.completed", {"category": intent.category.value})
-    if intent.handled_without_retrieval:
-        response = _assistant_message(
-            session,
-            conversation=conversation,
-            content=intent.response or "How can I help?",
-            evidence=None,
-            insufficient_evidence=False,
-            trace_id=trace_id,
-        )
-        _update_summary(
-            conversation,
-            user_content=content,
-            answer=response.content,
-            safety_flags=None,
-            intent=intent.category.value,
-        )
-        with application_stage_span(
-            "response.persist",
-            attributes={"cura.selected_chunk_count": 0},
-        ) as persistence_span:
-            session.commit()
-            persistence_span.set_outcome("success")
-        yield WorkflowEvent("message.started", _message_event(response))
-        for part in _stream_chunks(response.content):
-            yield WorkflowEvent("token.delta", {"message_id": response.id, "delta": part})
-        yield WorkflowEvent("message.completed", _message_event(response))
-        return
 
     runtime = current_runtime_configuration(session)
     if runtime is None:
@@ -834,12 +969,67 @@ async def stream_conversation_response(
         recent_rows, _ = visible_messages(
             session, conversation=conversation, include_internal=False, limit=8
         )
-        recent_context: list[dict[str, object]] = [
-            {"sender_type": row.sender_type.value, "content": row.content[:1_200]}
-            for row in recent_rows[:-1]
-        ]
+        recent_context: list[dict[str, object]] = []
+        for row in recent_rows[:-1]:
+            if row.status is not MessageStatus.COMPLETED:
+                continue
+            role = (
+                ChatMessageRole.ASSISTANT
+                if row.sender_type is SenderType.ASSISTANT
+                else ChatMessageRole.USER
+            )
+            visible = display_content_for_memory(role=role, content=row.content)
+            if not visible:
+                continue
+            recent_context.append(
+                {"sender_type": row.sender_type.value, "content": visible[:1_200]}
+            )
         memory_span.set_attributes({"cura.token_count": len(recent_context)})
         memory_span.set_outcome("success")
+
+    # Temporary LLM router on the generation profile. Swap this for a dedicated
+    # routing/guardrails model once those profiles are integrated.
+    try:
+        intent_adapter = adapter_for_connection(generation_connection)
+        intent = await _classify_message_intent_llm(
+            adapter=intent_adapter,
+            profile=generation_profile,
+            provider=generation_connection.provider_type,
+            user_content=content,
+            recent_context=recent_context,
+        )
+    except (EndpointValidationError, ProviderConfigurationError, ProviderError):
+        intent = knowledge_query_outcome()
+    yield WorkflowEvent("intent.completed", {"category": intent.category.value})
+    if intent.handled_without_retrieval:
+        response = _assistant_message(
+            session,
+            conversation=conversation,
+            content=intent.response or "How can I help?",
+            evidence=None,
+            insufficient_evidence=False,
+            runtime_configuration_version=runtime.version,
+            trace_id=trace_id,
+        )
+        _update_summary(
+            conversation,
+            user_content=content,
+            answer=response.content,
+            safety_flags=None,
+            intent=intent.category.value,
+        )
+        with application_stage_span(
+            "response.persist",
+            attributes={"cura.selected_chunk_count": 0},
+        ) as persistence_span:
+            session.commit()
+            persistence_span.set_outcome("success")
+        yield WorkflowEvent("message.started", _message_event(response))
+        for part in _stream_chunks(response.content):
+            yield WorkflowEvent("token.delta", {"message_id": response.id, "delta": part})
+        yield WorkflowEvent("message.completed", _message_event(response))
+        return
+
     with application_stage_span("query.rewrite") as rewrite_span:
         retrieval_query = prompting.query_rewrite_chain.invoke(
             {"latest": content, "recent": recent_context}
@@ -989,6 +1179,33 @@ async def stream_conversation_response(
     yield WorkflowEvent("message.started", _message_event(pending))
     try:
         adapter = adapter_for_connection(generation_connection)
+        try:
+            generation_messages = await _prepare_patient_generation_messages(
+                session=session,
+                conversation=conversation,
+                adapter=adapter,
+                profile=generation_profile,
+                connection=generation_connection,
+                user_content=generation_user_content,
+                evidence=evidence,
+                cancel_event=cancel_event,
+                patient_message_id=patient_message.id,
+            )
+            session.commit()
+        except ConversationMemoryError as memory_error:
+            logger.warning(
+                "patient_conversation_memory_failed",
+                conversation_id=conversation.id,
+                error_code=memory_error.code,
+            )
+            pending.content = (
+                "I could not prepare conversation memory safely for this request. "
+                "Please try a shorter message, or talk to a representative."
+            )
+            pending.status = MessageStatus.FAILED
+            session.commit()
+            yield WorkflowEvent("message.completed", _message_event(pending))
+            return
         extractor = IncrementalAnswerExtractor()
         sentence_gate = CitationBoundedSentenceGate(
             allowed_source_ids=frozenset(candidate.source_id for candidate in source_candidates)
@@ -1000,12 +1217,7 @@ async def stream_conversation_response(
                 adapter=adapter,
                 profile=generation_profile,
                 provider=generation_connection.provider_type,
-                messages=prompting.build_messages(
-                    user_content=generation_user_content,
-                    summary=conversation.summary_json,
-                    recent_context=recent_context,
-                    evidence=evidence,
-                ),
+                messages=generation_messages,
                 cancel_event=cancel_event,
                 delta_queue=delta_queue,
             )
@@ -1063,11 +1275,16 @@ async def stream_conversation_response(
                 adapter=adapter,
                 profile=generation_profile,
                 provider=generation_connection.provider_type,
-                messages=prompting.build_messages(
+                messages=await _prepare_patient_generation_messages(
+                    session=session,
+                    conversation=conversation,
+                    adapter=adapter,
+                    profile=generation_profile,
+                    connection=generation_connection,
                     user_content=generation_user_content,
-                    summary=conversation.summary_json,
-                    recent_context=recent_context,
                     evidence=evidence,
+                    cancel_event=cancel_event,
+                    patient_message_id=patient_message.id,
                     repair=True,
                 ),
                 cancel_event=cancel_event,
@@ -1160,6 +1377,8 @@ async def stream_conversation_response(
         )
         if label is EvidenceLabel.LIMITED and not answer.insufficient_evidence:
             answer = replace(answer, answer=add_limited_evidence_notice(answer.answer))
+        # Persist only the cleaned user-visible reply. Raw provider JSON / schema
+        # output must not enter conversation memory on later turns.
         pending.content = answer.answer
         pending.status = MessageStatus.COMPLETED
         pending.evidence_label = label

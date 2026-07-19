@@ -55,6 +55,13 @@ class Settings(BaseSettings):
     review_agent_can_approve: bool = False
     seed_demo_users: bool = False
     demo_user_password: SecretStr = SecretStr("demo-password-2026")
+    # Token-aware conversation memory. These map to conversation_memory.* in docs.
+    conversation_memory_enabled: bool = True
+    conversation_memory_context_usage_threshold: float = Field(default=0.85, ge=0.5, le=0.99)
+    conversation_memory_reserved_output_tokens: int = Field(default=2_048, ge=64, le=32_768)
+    conversation_memory_minimum_recent_messages_to_keep: int = Field(default=6, ge=2, le=40)
+    conversation_memory_summary_max_tokens: int = Field(default=1_500, ge=128, le=8_192)
+    conversation_memory_fallback_context_window: int = Field(default=8_192, ge=1_024, le=1_048_576)
 
     _ephemeral_jwt_secret: str = PrivateAttr(default_factory=lambda: secrets.token_urlsafe(48))
 

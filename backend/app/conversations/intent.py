@@ -1,20 +1,19 @@
-"""Small-talk intent classification kept separate from grounded health retrieval.
+"""Conversation intent routing for patient chat.
 
-Only unambiguous, short conversational messages are handled here. Everything
-else remains a knowledge query and follows the normal safety and RAG workflow.
+Until dedicated routing and guardrails models are wired into runtime
+configuration, intent classification is performed by the active generation
+LLM (structured JSON). This module keeps the application-owned categories and
+canned non-knowledge replies; the model may only choose a category.
 """
 
 from __future__ import annotations
 
-import re
 from dataclasses import dataclass
 from enum import StrEnum
 
-from app.safety.rules import normalize_safety_text
-
 
 class ConversationIntent(StrEnum):
-    """Non-knowledge intents that do not require document evidence."""
+    """Intents that may short-circuit grounded health retrieval."""
 
     GREETING = "greeting"
     GOODBYE = "goodbye"
@@ -26,7 +25,7 @@ class ConversationIntent(StrEnum):
 
 @dataclass(frozen=True)
 class IntentOutcome:
-    """A deterministic, content-free routing decision."""
+    """A content-free routing decision with an optional canned reply."""
 
     category: ConversationIntent
     response: str | None = None
@@ -35,51 +34,6 @@ class IntentOutcome:
     def handled_without_retrieval(self) -> bool:
         return self.category is not ConversationIntent.KNOWLEDGE_QUERY
 
-
-_INTENT_PATTERNS: tuple[tuple[ConversationIntent, tuple[re.Pattern[str], ...]], ...] = (
-    (
-        ConversationIntent.GREETING,
-        (
-            re.compile(r"^(?:hi|hello|hey|hey there|greetings|salam|as[- ]?salamu alaikum)$"),
-            re.compile(r"^good (?:morning|afternoon|evening)$"),
-        ),
-    ),
-    (
-        ConversationIntent.GOODBYE,
-        (
-            re.compile(r"^(?:bye|goodbye|see you|see ya|take care)$"),
-            re.compile(r"^(?:have a good|have a nice) (?:day|evening)$"),
-            re.compile(r"^(?:that is all|that's all|i am done|i'm done)$"),
-        ),
-    ),
-    (
-        ConversationIntent.GRATITUDE,
-        (
-            re.compile(r"^(?:thanks|thank you|many thanks|much appreciated|i appreciate it)$"),
-            re.compile(r"^(?:thanks|thank you) (?:so much|very much)$"),
-        ),
-    ),
-    (
-        ConversationIntent.CAPABILITIES,
-        (
-            re.compile(
-                r"^(?:what can (?:you|u) do|how can (?:you|u) help(?: me)?(?: with)?"
-                r"|what are you able to do)$"
-            ),
-            re.compile(
-                r"^(?:what can (?:you|u) help(?: me)?(?: with)?"
-                r"|what kind of help can you provide|what is this assistant for)$"
-            ),
-        ),
-    ),
-    (
-        ConversationIntent.ACKNOWLEDGEMENT,
-        (
-            re.compile(r"^(?:ok|okay|got it|understood|all right|alright|great)$"),
-            re.compile(r"^(?:yes|no),? thank you$"),
-        ),
-    ),
-)
 
 _RESPONSES: dict[ConversationIntent, str] = {
     ConversationIntent.GREETING: (
@@ -96,16 +50,15 @@ _RESPONSES: dict[ConversationIntent, str] = {
 }
 
 
-def classify_message_intent(message: str) -> IntentOutcome:
-    """Classify only clear small-talk phrases; default to a knowledge query."""
+def intent_outcome_for(category: ConversationIntent) -> IntentOutcome:
+    """Attach the server-owned reply for a classified non-knowledge intent."""
 
-    # Terminal punctuation does not change a short conversational intent
-    # ("Hi!", "What can you do?") but is retained everywhere else in the
-    # safety/RAG pipeline.
-    normalized = normalize_safety_text(message).rstrip("?!.,")
-    if not normalized:
+    if category is ConversationIntent.KNOWLEDGE_QUERY:
         return IntentOutcome(ConversationIntent.KNOWLEDGE_QUERY)
-    for category, patterns in _INTENT_PATTERNS:
-        if any(pattern.fullmatch(normalized) for pattern in patterns):
-            return IntentOutcome(category, _RESPONSES[category])
+    return IntentOutcome(category, _RESPONSES[category])
+
+
+def knowledge_query_outcome() -> IntentOutcome:
+    """Fail-open routing decision used when classification is unavailable."""
+
     return IntentOutcome(ConversationIntent.KNOWLEDGE_QUERY)

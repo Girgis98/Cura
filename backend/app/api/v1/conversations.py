@@ -19,6 +19,7 @@ from app.conversations.service import (
     create_conversation,
     get_conversation,
     get_patient_conversation,
+    list_patient_conversations,
     message_public,
     visible_messages,
 )
@@ -35,7 +36,7 @@ from app.handoff.service import (
 )
 from app.knowledge_bases.service import KnowledgeBaseAccessError, ensure_space_access
 from app.models.domain import Conversation, HandoffEvent, Message
-from app.models.enums import ConversationState, MessageVisibility
+from app.models.enums import ConversationState, ConversationType, MessageVisibility
 from app.models.user import User, UserRole
 from app.observability.metrics import active_stream
 from app.rag.workflow import (
@@ -95,6 +96,10 @@ def _patient_conversation_with_current_space_access(
         conversation_id=conversation_id,
         user_id=current_user.id,
     )
+    if conversation.conversation_type != ConversationType.PATIENT:
+        raise ConversationNotFoundError
+    if conversation.knowledge_base_id is None:
+        raise ConversationAccessError
     ensure_space_access(
         session,
         knowledge_base_id=conversation.knowledge_base_id,
@@ -223,18 +228,11 @@ def create_patient_conversation(
 
 
 @router.get("/conversations", response_model=ConversationListResponse)
-def list_patient_conversations(
+def list_patient_conversations_route(
     current_user: PatientOnly,
     session: DbSession,
 ) -> ConversationListResponse:
-    conversations = list(
-        session.scalars(
-            select(Conversation)
-            .where(Conversation.user_id == current_user.id)
-            .order_by(Conversation.updated_at.desc(), Conversation.id.desc())
-            .limit(100)
-        )
-    )
+    conversations = list_patient_conversations(session, user_id=current_user.id)
     return ConversationListResponse(
         items=[conversation_public(session, conversation) for conversation in conversations]
     )

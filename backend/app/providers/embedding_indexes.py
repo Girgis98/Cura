@@ -121,7 +121,9 @@ def start_embedding_rebuild(
     return index
 
 
-def embedding_index_build_progress(session: Session, index: EmbeddingIndex) -> dict[str, int | None]:
+def embedding_index_build_progress(
+    session: Session, index: EmbeddingIndex
+) -> dict[str, int | None]:
     """Return coarse document/chunk progress for administrator progress UI."""
 
     evaluation = index.evaluation_json if isinstance(index.evaluation_json, dict) else {}
@@ -175,9 +177,7 @@ def embedding_index_build_progress(session: Session, index: EmbeddingIndex) -> d
         documents_total = job_total or job_completed
         documents_completed = documents_total
     elif index.status == EmbeddingIndexStatus.FAILED:
-        progress_percent = (
-            int(round((100 * job_completed) / job_total)) if job_total else 0
-        )
+        progress_percent = int(round((100 * job_completed) / job_total)) if job_total else 0
         documents_total = job_total
         documents_completed = job_completed
     elif job_total > 0:
@@ -200,6 +200,7 @@ def embedding_index_build_progress(session: Session, index: EmbeddingIndex) -> d
         "chunks_embedded": chunks_embedded,
         "progress_percent": progress_percent,
     }
+
 
 def target_embedding_index(session: Session) -> EmbeddingIndex | None:
     """A building index takes precedence so it can be populated without activation."""

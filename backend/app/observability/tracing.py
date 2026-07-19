@@ -74,6 +74,9 @@ SAFE_STAGE_ATTRIBUTE_KEYS = frozenset(
         "cura.safety_category",
         "cura.selected_chunk_count",
         "cura.token_count",
+        "cura.summary_version",
+        "cura.summarization_performed",
+        "cura.context_window",
     }
 )
 _SAFE_STAGE_MARKER = "cura.telemetry.safe"

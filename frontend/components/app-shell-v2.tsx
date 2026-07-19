@@ -7,6 +7,7 @@ import {
   BookOpen,
   ClipboardCheck,
   FilePlus2,
+  FlaskConical,
   Home,
   LayoutDashboard,
   Menu,
@@ -109,6 +110,14 @@ const navigation: NavItem[] = [
     roles: ["admin"],
     icon: Settings2,
     group: "staff"
+  },
+  {
+    href: "/admin/playground",
+    label: "LLM playground",
+    shortLabel: "Playground",
+    roles: ["admin"],
+    icon: FlaskConical,
+    group: "staff"
   }
 ];
 
@@ -145,6 +154,7 @@ function crumbForPath(pathname: string, role: UserRole | undefined): string {
   if (pathname.startsWith("/agent")) return "Escalations";
   if (pathname.startsWith("/review")) return "Review queue";
   if (pathname.startsWith("/admin/setup/providers")) return "AI setup";
+  if (pathname.startsWith("/admin/playground")) return "LLM playground";
   if (pathname.startsWith("/admin/users")) return "Users and roles";
   if (pathname.startsWith("/admin/audit")) return "Audit history";
   if (pathname.startsWith("/admin/knowledge-base")) return "Knowledge";

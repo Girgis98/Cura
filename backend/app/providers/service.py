@@ -695,9 +695,7 @@ def validate_runtime_configuration(
             index_status = ready_index.status.value
         else:
             building_index = session.scalar(
-                select(EmbeddingIndex).where(
-                    EmbeddingIndex.status == EmbeddingIndexStatus.BUILDING
-                )
+                select(EmbeddingIndex).where(EmbeddingIndex.status == EmbeddingIndexStatus.BUILDING)
             )
             if building_index is not None:
                 errors.append(

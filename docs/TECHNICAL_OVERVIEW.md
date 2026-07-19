@@ -29,8 +29,10 @@ flags suspicious instructions, and a structure-aware chunker preserves
 headings, sections, pages, and checksums. The worker embeds chunks into a
 versioned pgvector index and maintains PostgreSQL full-text search metadata.
 
-At query time, the server first applies deterministic safety and small-talk
-rules, then performs a bounded contextual rewrite and structured search-query
+At query time, the server first applies deterministic safety checks, then uses
+the active generation model as a temporary intent router (structured JSON).
+Dedicated routing and guardrails models will replace that step later. Knowledge
+queries continue with a bounded contextual rewrite and structured search-query
 decomposition. Each phrase runs dense and lexical retrieval. Reciprocal Rank
 Fusion (RRF, starting with `k=60`) merges the rank lists, followed by checksum/
 near-duplicate filtering, source-diversity limits, and an optional
@@ -49,11 +51,15 @@ Insufficient rather than an uncalibrated percentage. A tentative but validly
 cited answer is softened to Limited and offers human help; an empty or
 invalidly supported result abstains.
 
-Conversation rows are durable and bound to exactly one knowledge-base space.
-Recent patient-visible messages and a bounded structured summary provide
-multi-turn context. Switching spaces starts a new conversation, and current
-membership is checked again when historic content is read, so a revoked
-private-space grant cannot be bypassed through an old conversation.
+Conversation rows are durable and bound to exactly one knowledge-base space
+for patient chat. Recent patient-visible messages are passed as structured
+chat turns. When the selected model's context budget would be exceeded, the
+shared conversation-memory service progressively summarizes older turns into
+a cumulative text summary while keeping the newest messages verbatim. Admin
+LLM playground conversations use the same memory service without RAG or
+patient orchestration prompts. Switching spaces starts a new conversation,
+and current membership is checked again when historic content is read, so a
+revoked private-space grant cannot be bypassed through an old conversation.
 
 ## Human handoff
 

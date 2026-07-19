@@ -77,13 +77,28 @@ different request, space, or historic conversation.
 
 The context formatter assigns only prompt-local IDs (`S1`, `S2`, …). The model must return structured JSON and may cite only those IDs. Backend validation rejects unknown IDs, deduplicates citations, requires citations for non-abstaining factual answers, and snapshots the cited chunk/title/page/section/excerpt for presentation. The model is never trusted to invent filenames, URLs, or page numbers.
 
-Clear conversational messages are classified before provider resolution and retrieval. Greetings, goodbyes, gratitude, capability questions, and short acknowledgements receive a brief static response, remain in `AI_ACTIVE`, and do not receive an evidence label. Messages that are not unambiguously small talk remain knowledge queries; a message such as `Hi, what are the warning signs of pneumonia?` is therefore retrieved normally.
+Clear conversational messages are classified by the active generation LLM
+before retrieval (temporary stand-in for a dedicated routing model). The model
+returns only an allowlisted intent label; the server attaches canned replies for
+greetings, goodbyes, gratitude, capability questions, and short acknowledgements.
+Those replies remain in `AI_ACTIVE` and do not receive an evidence label.
+Ambiguous or health-related messages, and any classification failure, remain
+knowledge queries; a message such as `Hi, what are the warning signs of
+pneumonia?` is therefore retrieved normally.
 
 For knowledge queries, insufficient evidence is not a simple retrieval-count threshold. The server uses the `Insufficient` label when there are no candidates, the answer is explicitly unanswerable, sources materially conflict, or citations remain invalid after one controlled repair. Soft abstentions stay in `AI_ACTIVE` so the patient can rephrase or continue; they do not auto-request a representative. Output safety blocks and provider failures still escalate. A cited tentative answer is softened into `Limited` rather than discarded, unless it is an explicit abstention or the citations are invalid. A single usable, validly cited source is `Limited`; limited answers include a clear uncertainty note and offer a healthcare-representative conversation. Multiple independent or jointly dense/lexical-supported valid citations are `Strong`. The UI presents these labels instead of an uncalibrated model-generated confidence percentage.
 
 ## Memory and prompt safety
 
-Only a bounded recent patient-visible history and a structured summary are supplied to generation. Internal human-agent notes, provider credentials, audit metadata, and the entire historic transcript are excluded. User text and retrieved documents are explicitly delimited as untrusted data. Prompt injection scanning is a defense-in-depth signal; server-side RBAC, output validation, citation validation, and restricted text-only model actions remain enforcement points.
+Only a bounded recent patient-visible history and a progressive conversation
+summary are supplied to generation. When the selected model context budget would
+be exceeded, older turns are summarized before the request is sent; recent turns
+remain verbatim. Internal human-agent notes, provider credentials, audit
+metadata, and fully summarized historic transcripts are excluded from the live
+prompt (raw messages remain stored for audit). User text and retrieved documents
+are explicitly delimited as untrusted data. Prompt injection scanning is a
+defense-in-depth signal; server-side RBAC, output validation, citation
+validation, and restricted text-only model actions remain enforcement points.
 
 ## Embeddings
 

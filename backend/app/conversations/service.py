@@ -6,7 +6,7 @@ from sqlalchemy import desc, select
 from sqlalchemy.orm import Session
 
 from app.models.domain import Conversation, DocumentChunk, Message, MessageCitation
-from app.models.enums import MessageVisibility, SenderType
+from app.models.enums import ConversationType, MessageVisibility, SenderType
 from app.models.user import User
 from app.schemas.conversations import (
     CitationPublic,
@@ -26,10 +26,30 @@ class ConversationAccessError(PermissionError):
 
 
 def create_conversation(session: Session, *, user: User, knowledge_base_id: str) -> Conversation:
-    conversation = Conversation(user_id=user.id, knowledge_base_id=knowledge_base_id)
+    conversation = Conversation(
+        user_id=user.id,
+        knowledge_base_id=knowledge_base_id,
+        conversation_type=ConversationType.PATIENT,
+    )
     session.add(conversation)
     session.flush()
     return conversation
+
+
+def list_patient_conversations(
+    session: Session, *, user_id: str, limit: int = 100
+) -> list[Conversation]:
+    return list(
+        session.scalars(
+            select(Conversation)
+            .where(
+                Conversation.user_id == user_id,
+                Conversation.conversation_type == ConversationType.PATIENT,
+            )
+            .order_by(Conversation.updated_at.desc(), Conversation.id.desc())
+            .limit(limit)
+        )
+    )
 
 
 def get_patient_conversation(
@@ -92,6 +112,8 @@ def conversation_public(session: Session, conversation: Conversation) -> Convers
         if conversation.assigned_agent_id
         else None
     )
+    if conversation.knowledge_base_id is None:
+        raise ConversationAccessError("Patient conversations require a knowledge base")
     return ConversationPublic(
         id=conversation.id,
         knowledge_base_id=conversation.knowledge_base_id,

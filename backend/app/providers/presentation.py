@@ -119,7 +119,9 @@ def provider_model_public(model: ProviderModelRecord) -> ProviderModelPublic:
     )
 
 
-def model_profile_public(profile: ModelProfile, session: Session | None = None) -> ModelProfilePublic:
+def model_profile_public(
+    profile: ModelProfile, session: Session | None = None
+) -> ModelProfilePublic:
     """Return the public model-profile contract."""
 
     embedding_dimensions: int | None = None

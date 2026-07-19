@@ -85,7 +85,7 @@ any ready source to zero, one, or many spaces. Membership is independent of
 the source record: removing a source from one space never removes it from
 another space or from the library. A space can be published only once every
 document currently assigned to it is ready. A space may also be published with
-zero memberships; in that state deterministic small-talk intents remain
+zero memberships; in that state LLM-routed small-talk intents remain
 available, while knowledge questions return insufficient evidence.
 Patients may create a separate request in `draft`, attach files, and submit it
 for review. Those files have `PENDING_REVIEW` status, no knowledge-base ID,

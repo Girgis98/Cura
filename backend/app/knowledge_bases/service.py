@@ -211,7 +211,7 @@ def publish_space(session: Session, *, space: KnowledgeBase, actor: User) -> Kno
         )
     )
     # A published space may intentionally have no source memberships.  It is
-    # still a valid conversational boundary: deterministic small-talk intents
+    # still a valid conversational boundary: LLM-routed small-talk intents
     # (greetings, thanks, capabilities, and goodbyes) can be answered, while
     # knowledge questions correctly receive the no-evidence response.
     if any(document.status != DocumentStatus.READY for document in documents):

@@ -12,6 +12,13 @@ class ConversationState(StrEnum):
     CLOSED = "closed"
 
 
+class ConversationType(StrEnum):
+    """Discriminates patient chat from admin evaluation workflows."""
+
+    PATIENT = "patient"
+    ADMIN_PLAYGROUND = "admin_playground"
+
+
 class SenderType(StrEnum):
     PATIENT = "patient"
     ASSISTANT = "assistant"

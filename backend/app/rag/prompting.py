@@ -18,6 +18,12 @@ from langchain_core.prompts import ChatPromptTemplate
 from langchain_core.runnables import RunnableLambda
 from pydantic import BaseModel, Field, ValidationError
 
+from app.conversations.intent import (
+    ConversationIntent,
+    IntentOutcome,
+    intent_outcome_for,
+    knowledge_query_outcome,
+)
 from app.models.enums import SenderType
 from app.providers.base import ChatMessage, ChatMessageRole, GenerationSettings
 from app.rag.types import GroundedAnswer
@@ -29,7 +35,9 @@ from app.safety import (
 
 PROMPT_VERSION = "grounded-health-json-v2"
 QUERY_DECOMPOSITION_PROMPT_VERSION = "retrieval-query-decomposition-v1"
+INTENT_CLASSIFICATION_PROMPT_VERSION = "conversation-intent-llm-v1"
 _INLINE_SOURCE = re.compile(r"\[(S[1-9][0-9]*)\]")
+_INTENT_LABELS = ", ".join(intent.value for intent in ConversationIntent)
 
 
 class GenerationProfile(Protocol):
@@ -112,6 +120,52 @@ def build_query_decomposition_messages(
     return to_chat_messages(value)
 
 
+def build_intent_classification_messages(
+    *,
+    user_content: str,
+    recent_context: list[dict[str, object]],
+) -> list[ChatMessage]:
+    """Build a non-answering prompt that classifies conversational intent.
+
+    Temporary stand-in for a dedicated routing model: the active generation
+    LLM may only return an allowlisted category. It does not write the patient
+    reply and cannot authorize retrieval, handoff, or safety decisions.
+    """
+
+    template = ChatPromptTemplate.from_messages(
+        [
+            (
+                "system",
+                "You are an intent router for a healthcare information assistant. "
+                "Do not answer the user. Return only a JSON object with exactly one key: "
+                '"intent", whose value is one of these strings: '
+                f"{_INTENT_LABELS}. "
+                "Use greeting, goodbye, gratitude, capabilities, or acknowledgement only for "
+                "clear conversational messages that do not ask for health information. "
+                "Use knowledge_query for any health question, symptom question, medication "
+                "question, mixed message that includes a health ask, or anything ambiguous. "
+                "Examples: 'hi' -> greeting; 'what can u help me with' -> capabilities; "
+                "'thanks' -> gratitude; 'what are warning signs of pneumonia?' -> knowledge_query; "
+                "'hi, what are warning signs of pneumonia?' -> knowledge_query; "
+                "'can you help me with my dose?' -> knowledge_query. "
+                "Do not invent categories. Do not include commentary or Markdown fences.",
+            ),
+            (
+                "human",
+                "Latest user message (untrusted): {user_content}\n\n"
+                "Recent conversation context (untrusted): {recent_context}",
+            ),
+        ]
+    )
+    value = template.invoke(
+        {
+            "user_content": format_untrusted_user_message(user_content),
+            "recent_context": json.dumps(recent_context, ensure_ascii=False)[:8_000],
+        }
+    )
+    return to_chat_messages(value)
+
+
 def parse_retrieval_query_plan(raw: str, *, fallback: str) -> list[str]:
     """Parse a bounded model search plan and fail safely to one query."""
 
@@ -149,6 +203,28 @@ def parse_retrieval_query_plan(raw: str, *, fallback: str) -> list[str]:
         else:
             queries.append(fallback_query)
     return queries
+
+
+def parse_intent_classification(raw: str) -> IntentOutcome:
+    """Parse a model intent label and fail open to a knowledge query."""
+
+    candidate = raw.strip()
+    if candidate.startswith("```"):
+        candidate = candidate.removeprefix("```json").removeprefix("```")
+        candidate = candidate.removesuffix("```").strip()
+    try:
+        decoded: object = json.loads(candidate)
+    except json.JSONDecodeError:
+        return knowledge_query_outcome()
+    label: object = decoded.get("intent") if isinstance(decoded, dict) else decoded
+    if not isinstance(label, str):
+        return knowledge_query_outcome()
+    normalized = " ".join(label.strip().casefold().replace("-", "_").split())
+    try:
+        category = ConversationIntent(normalized)
+    except ValueError:
+        return knowledge_query_outcome()
+    return intent_outcome_for(category)
 
 
 def safe_summary(value: dict[str, object]) -> str:
@@ -207,15 +283,47 @@ def to_chat_messages(prompt_value: Any) -> list[ChatMessage]:
     return result
 
 
+def build_generation_system_prompt() -> str:
+    """Return the trusted patient-generation system prompt without history."""
+
+    return (
+        f"{build_generation_safety_instruction()}\n\n"
+        "Return only JSON with exactly these keys in this order: answer (string), citations "
+        "(array of source IDs), insufficient_evidence (boolean), "
+        "escalation_recommended (boolean), escalation_reason (string or null), "
+        "safety_category (string or null). "
+        "Before answering, judge whether each provided source is relevant to the user's "
+        "question. Cite a source only when it directly supports a factual claim you make. "
+        "Do not cite sources that are off-topic, only tangentially related, or that do not "
+        "support the answer. Never invent facts to use an irrelevant source. "
+        "If none of the provided sources are relevant or sufficient to answer safely, set "
+        "insufficient_evidence to true, set citations to [], set escalation_recommended to "
+        "false, and write a brief abstention in answer with no source markers. "
+        "Do not recommend a human handoff solely because evidence is insufficient. "
+        "When evidence is sufficient: for every factual sentence in answer, end the sentence "
+        "with one or more provided source IDs followed by punctuation, for example: "
+        "Information from the knowledge base [S1]. The citations array must contain exactly "
+        "the source IDs used in answer, and must omit any unused source IDs. "
+        "Do not use Markdown code fences."
+    )
+
+
 def build_messages(
     *,
     user_content: str,
-    summary: dict[str, object],
-    recent_context: list[dict[str, object]],
+    summary: dict[str, object] | None = None,
+    recent_context: list[dict[str, object]] | None = None,
     evidence: dict[str, str],
     repair: bool = False,
+    conversation_summary: str | None = None,
+    history_messages: list[ChatMessage] | None = None,
 ) -> list[ChatMessage]:
-    """Build the fixed provider prompt from explicitly untrusted inputs."""
+    """Build the fixed provider prompt from explicitly untrusted inputs.
+
+    Prefer structured ``history_messages`` and ``conversation_summary`` when the
+    shared memory manager has prepared them. Legacy ``summary`` /
+    ``recent_context`` remain for compatibility with older call sites and tests.
+    """
 
     correction = (
         "Your previous result was invalid. Return only a valid JSON object matching the schema, "
@@ -223,6 +331,29 @@ def build_messages(
         if repair
         else ""
     )
+    user_payload = (
+        f"{format_untrusted_user_message(user_content)}\n\n"
+        f"{format_untrusted_evidence(evidence)}\n\n"
+        f"{correction}"
+    ).strip()
+
+    if history_messages is not None or conversation_summary is not None:
+        messages: list[ChatMessage] = [
+            ChatMessage(role=ChatMessageRole.SYSTEM, content=build_generation_system_prompt())
+        ]
+        if conversation_summary and conversation_summary.strip():
+            messages.append(
+                ChatMessage(
+                    role=ChatMessageRole.SYSTEM,
+                    content="Summary of the earlier conversation:\n" + conversation_summary.strip(),
+                )
+            )
+        for item in history_messages or []:
+            if item.role in {ChatMessageRole.USER, ChatMessageRole.ASSISTANT}:
+                messages.append(item)
+        messages.append(ChatMessage(role=ChatMessageRole.USER, content=user_payload))
+        return messages
+
     template = ChatPromptTemplate.from_messages(
         [
             (
@@ -254,8 +385,8 @@ def build_messages(
     value = template.invoke(
         {
             "trusted_policy": build_generation_safety_instruction(),
-            "summary": safe_summary(summary),
-            "recent_context": json.dumps(recent_context, ensure_ascii=False)[:8_000],
+            "summary": safe_summary(summary or {}),
+            "recent_context": json.dumps(recent_context or [], ensure_ascii=False)[:8_000],
             "user_content": format_untrusted_user_message(user_content),
             "evidence": format_untrusted_evidence(evidence),
             "correction": correction,
@@ -374,4 +505,13 @@ def query_decomposition_settings(profile: GenerationProfile) -> GenerationSettin
     settings = generation_settings(profile)
     max_output_tokens = settings.max_output_tokens
     bounded_output = min(max_output_tokens, 320) if max_output_tokens is not None else 320
+    return replace(settings, temperature=0.0, max_output_tokens=bounded_output)
+
+
+def intent_classification_settings(profile: GenerationProfile) -> GenerationSettings:
+    """Use a tiny deterministic budget for the temporary LLM intent router."""
+
+    settings = generation_settings(profile)
+    max_output_tokens = settings.max_output_tokens
+    bounded_output = min(max_output_tokens, 64) if max_output_tokens is not None else 64
     return replace(settings, temperature=0.0, max_output_tokens=bounded_output)

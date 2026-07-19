@@ -8,6 +8,7 @@ import {
   BookOpen,
   ClipboardCheck,
   FilePlus2,
+  FlaskConical,
   LayoutDashboard,
   Menu,
   MessageSquare,
@@ -55,7 +56,8 @@ const navigation: Array<{
   },
   { href: "/admin/users", label: "Users & roles", roles: ["admin"], icon: Users },
   { href: "/admin/audit", label: "Audit logs", roles: ["admin"], icon: ShieldCheck },
-  { href: "/admin/setup/providers", label: "Providers", roles: ["admin"], icon: Settings2 }
+  { href: "/admin/setup/providers", label: "Providers", roles: ["admin"], icon: Settings2 },
+  { href: "/admin/playground", label: "LLM playground", roles: ["admin"], icon: FlaskConical }
 ];
 
 function isNavActive(href: string, pathname: string): boolean {
