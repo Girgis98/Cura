@@ -1036,26 +1036,11 @@ async def stream_conversation_response(
         try:
             with application_stage_span("citation.validate") as citation_span:
                 answer = prompting.parse_generated_answer(raw)
-                # Small local models occasionally return a valid answer object
-                # with an empty citation array even though the prompt contains
-                # exactly one source.  Repair only that bounded case; multiple
-                # sources still require an explicit model citation or the
-                # controlled regeneration/abstention path below.
-                if (
-                    not answer.insufficient_evidence
-                    and not answer.citations
-                    and len(source_candidates) == 1
-                ):
-                    source_id = source_candidates[0].source_id
-                    answer = replace(
-                        answer,
-                        answer=(
-                            answer.answer
-                            if f"[{source_id}]" in answer.answer
-                            else f"{answer.answer.rstrip()} [{source_id}]"
-                        ),
-                        citations=[source_id],
-                    )
+                # Do not invent citations when the model left them empty: empty
+                # citations with a factual answer fail validation and follow the
+                # controlled regeneration path, while insufficient_evidence with
+                # citations=[] is the intended abstention for irrelevant
+                # retrieved evidence.
                 citations = validate_citations(answer, source_candidates)
                 if answer.insufficient_evidence:
                     softened = soften_tentative_answer(

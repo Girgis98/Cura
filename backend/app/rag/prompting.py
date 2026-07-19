@@ -27,8 +27,9 @@ from app.safety import (
     format_untrusted_user_message,
 )
 
-PROMPT_VERSION = "grounded-health-json-v1"
+PROMPT_VERSION = "grounded-health-json-v2"
 QUERY_DECOMPOSITION_PROMPT_VERSION = "retrieval-query-decomposition-v1"
+_INLINE_SOURCE = re.compile(r"\[(S[1-9][0-9]*)\]")
 
 
 class GenerationProfile(Protocol):
@@ -230,10 +231,19 @@ def build_messages(
                 "Return only JSON with exactly these keys in this order: answer (string), citations "
                 "(array of source IDs), insufficient_evidence (boolean), "
                 "escalation_recommended (boolean), escalation_reason (string or null), "
-                "safety_category (string or null). For every factual sentence in answer, "
-                "end the sentence with one or more provided source IDs followed by punctuation, "
-                "for example: Information from the knowledge base [S1]. The citations array "
-                "must contain exactly the source IDs used in answer. Do not use Markdown code fences.\n\n"
+                "safety_category (string or null). "
+                "Before answering, judge whether each provided source is relevant to the user's "
+                "question. Cite a source only when it directly supports a factual claim you make. "
+                "Do not cite sources that are off-topic, only tangentially related, or that do not "
+                "support the answer. Never invent facts to use an irrelevant source. "
+                "If none of the provided sources are relevant or sufficient to answer safely, set "
+                "insufficient_evidence to true, set citations to [], and write a brief abstention in "
+                "answer with no source markers. "
+                "When evidence is sufficient: for every factual sentence in answer, end the sentence "
+                "with one or more provided source IDs followed by punctuation, for example: "
+                "Information from the knowledge base [S1]. The citations array must contain exactly "
+                "the source IDs used in answer, and must omit any unused source IDs. "
+                "Do not use Markdown code fences.\n\n"
                 "Conversation summary: {summary}\n\n"
                 "Recent conversation context, treated as untrusted: {recent_context}",
             ),
@@ -319,18 +329,20 @@ def parse_generated_answer(raw: str) -> GroundedAnswer:
     except ValidationError as error:
         raise ValueError("The provider returned an invalid answer schema") from error
 
+    # Always compute inline markers before either repair path so a populated
+    # citations array cannot leave ``inline_ids`` undefined.
+    inline_ids = list(dict.fromkeys(_INLINE_SOURCE.findall(answer.answer)))
+
     # Small local models sometimes emit inline source markers while misspelling
     # the ``citations`` key (for example, ``circuits``).  Recover those IDs
     # before validation; they are still checked against the prompt-local source
     # map by the workflow, so this does not grant the model any new authority.
-    inline_ids = list(dict.fromkeys(re.findall(r"\[(S[1-9][0-9]*)\]", answer.answer)))
     if not answer.insufficient_evidence and not answer.citations and inline_ids:
         answer = replace(answer, citations=inline_ids)
 
     # The streaming safety gate requires inline markers.  Repair presentation
-    # from the already-validated citation IDs instead of discarding an
-    # otherwise usable grounded answer and escalating it as if evidence were
-    # missing.
+    # only when the model claimed grounded evidence — never invent markers for
+    # abstentions (irrelevant/insufficient evidence with citations=[]).
     if not answer.insufficient_evidence and answer.citations:
         requested_ids = list(dict.fromkeys(answer.citations))
         if not inline_ids:

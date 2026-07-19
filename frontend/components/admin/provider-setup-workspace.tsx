@@ -11,6 +11,7 @@ import {
   FlaskConical,
   Info,
   Layers3,
+  Loader2,
   Plus,
   Power,
   RefreshCw,
@@ -150,6 +151,112 @@ function profileSettings(value: string): Record<string, unknown> {
   return parsed as Record<string, unknown>;
 }
 
+interface ValidationProgress {
+  modelId: string;
+  modelName: string;
+  providerType: string;
+  startedAt: number;
+}
+
+function formatElapsed(seconds: number): string {
+  const mins = Math.floor(seconds / 60);
+  const secs = seconds % 60;
+  if (mins <= 0) {
+    return `${secs}s`;
+  }
+  return `${mins}m ${secs.toString().padStart(2, "0")}s`;
+}
+
+function validationProgressView(progress: ValidationProgress, nowMs: number): {
+  label: string;
+  detail: string;
+  percent: number;
+} {
+  const elapsedSec = Math.max(0, Math.floor((nowMs - progress.startedAt) / 1000));
+  const localHeavy = progress.providerType === "hugging_face_local" || progress.providerType === "ollama";
+  const localFast = progress.providerType === "vllm" || progress.providerType === "infinity";
+  const scale = localHeavy ? 75 : localFast ? 35 : 20;
+  const percent = Math.min(96, Math.max(4, Math.round((1 - Math.exp(-elapsedSec / scale)) * 100)));
+
+  if (localHeavy) {
+    if (elapsedSec < 4) {
+      return {
+        label: "Starting validation…",
+        detail: "Contacting the local adapter and preparing a capability probe.",
+        percent
+      };
+    }
+    if (elapsedSec < 25) {
+      return {
+        label: "Loading model weights…",
+        detail: "First validation often downloads and loads the model into memory. This can take several minutes.",
+        percent
+      };
+    }
+    if (elapsedSec < 90) {
+      return {
+        label: "Still loading the local model…",
+        detail: "Large embedding or chat models stay on this step until weights are ready. Progress continues in the background.",
+        percent
+      };
+    }
+    if (elapsedSec < 180) {
+      return {
+        label: "Warming the model for a probe…",
+        detail: "Weights are likely loaded; Cura is running a small embeddings/chat check to confirm the role.",
+        percent
+      };
+    }
+    return {
+      label: "Validation still running…",
+      detail: "Local first-time loads can take 5–15 minutes depending on disk and GPU. Leave this page open until it finishes.",
+      percent
+    };
+  }
+
+  if (localFast) {
+    if (elapsedSec < 5) {
+      return {
+        label: "Probing the local runtime…",
+        detail: "Asking the service to confirm this model responds for the selected role.",
+        percent
+      };
+    }
+    if (elapsedSec < 30) {
+      return {
+        label: "Waiting on the runtime…",
+        detail: "The endpoint is reachable; the model may still be compiling or loading on the worker.",
+        percent
+      };
+    }
+    return {
+      label: "Still waiting on the runtime…",
+      detail: "If this hangs much longer, check the provider container logs, then retry.",
+      percent
+    };
+  }
+
+  if (elapsedSec < 4) {
+    return {
+      label: "Sending validation probe…",
+      detail: "Calling the provider with a tiny request to verify capabilities.",
+      percent
+    };
+  }
+  if (elapsedSec < 20) {
+    return {
+      label: "Waiting for the provider…",
+      detail: "The API has accepted the request and is returning capability results.",
+      percent
+    };
+  }
+  return {
+    label: "Still waiting for the provider…",
+    detail: "Cloud providers are usually quick; a long wait often means network or credential issues.",
+    percent
+  };
+}
+
 export function ProviderSetupWorkspace() {
   const { session } = useAuth();
   const [catalog, setCatalog] = useState<ProviderCatalogEntry[]>([]);
@@ -171,7 +278,6 @@ export function ProviderSetupWorkspace() {
   const [currentConfig, setCurrentConfig] = useState<RuntimeConfiguration | null>(null);
   const [history, setHistory] = useState<RuntimeConfiguration[]>([]);
   const [draft, setDraft] = useState<ConnectionDraft>(freshDraft());
-  const [profileName, setProfileName] = useState("");
   const [profileRole, setProfileRole] = useState<ConfigurableProfileRole>("generation");
   const [profileModelId, setProfileModelId] = useState("");
   const [profileSettingsText, setProfileSettingsText] = useState("");
@@ -190,6 +296,8 @@ export function ProviderSetupWorkspace() {
   const [setupRole, setSetupRole] = useState<ConfigurableProfileRole | null>(null);
   const [showConnectionForm, setShowConnectionForm] = useState(false);
   const [showModelFinder, setShowModelFinder] = useState(false);
+  const [validationProgress, setValidationProgress] = useState<ValidationProgress | null>(null);
+  const [validationNowMs, setValidationNowMs] = useState(() => Date.now());
   const connectionSelectionRequest = useRef(0);
 
   const accessToken = session?.accessToken;
@@ -220,6 +328,15 @@ export function ProviderSetupWorkspace() {
     return profileId ? profiles.find((profile) => profile.id === profileId) ?? null : null;
   };
   const selectingConnection = selectedConnection !== null && working === `select-${selectedConnection.id}`;
+
+  useEffect(() => {
+    if (!validationProgress) {
+      return;
+    }
+    setValidationNowMs(Date.now());
+    const timer = window.setInterval(() => setValidationNowMs(Date.now()), 1000);
+    return () => window.clearInterval(timer);
+  }, [validationProgress]);
 
   const loadConnections = useCallback(async () => {
     if (!accessToken) {
@@ -677,7 +794,6 @@ export function ProviderSetupWorkspace() {
     setModels([]);
     setProfileModelId("");
     setProfileRole(localDiscoveryRole);
-    setProfileName(`${titleize(localDiscoveryRole)} · ${modelId}`);
     if (item.provider_type === "ollama") {
       // Catalog search returns a candidate only; pulling remains an explicit
       // admin action through the running Ollama API.
@@ -731,6 +847,13 @@ export function ProviderSetupWorkspace() {
     }
     setWorking(`validate-${model.id}`);
     setError(null);
+    setNotice(null);
+    setValidationProgress({
+      modelId: model.id,
+      modelName: model.display_name,
+      providerType: selectedConnection.provider_type,
+      startedAt: Date.now()
+    });
     try {
       const response = await apiRequest<{ model: ProviderModel }>(
         `/provider-connections/${selectedConnection.id}/models/${encodeURIComponent(model.provider_model_id)}/validate`,
@@ -741,6 +864,7 @@ export function ProviderSetupWorkspace() {
     } catch (requestError) {
       setError(isApiError(requestError) ? requestError.message : "Unable to validate the model.");
     } finally {
+      setValidationProgress(null);
       setWorking(null);
     }
   }
@@ -770,7 +894,6 @@ export function ProviderSetupWorkspace() {
       });
       setProfiles((current) => [...current, response.profile]);
       setRuntimeProfileIds((current) => ({ ...current, [response.profile.role]: response.profile.id }));
-      setProfileName("");
       setProfileModelId("");
       setProfileSettingsText("");
       setValidation(null);
@@ -1380,41 +1503,89 @@ export function ProviderSetupWorkspace() {
                         <div className="space-y-2">
                           {models.map((model) => {
                             const usable = modelSupportsRole(model, role);
+                            const isValidating = validationProgress?.modelId === model.id;
+                            const liveProgress = isValidating
+                              ? validationProgressView(validationProgress, validationNowMs)
+                              : null;
+                            const elapsedSec = isValidating
+                              ? Math.max(0, Math.floor((validationNowMs - validationProgress.startedAt) / 1000))
+                              : 0;
                             return (
-                              <div key={model.id} className="flex flex-wrap items-center justify-between gap-3 rounded-lg border border-line/20 px-3 py-3 text-sm">
-                                <div className="min-w-0">
-                                  <p className="font-semibold text-ink">{model.display_name}</p>
-                                  {model.display_name !== model.provider_model_id ? (
-                                    <p className="text-xs text-ink-soft">{model.provider_model_id}</p>
-                                  ) : null}
+                              <div key={model.id} className="space-y-3 rounded-lg border border-line/20 px-3 py-3 text-sm">
+                                <div className="flex flex-wrap items-center justify-between gap-3">
+                                  <div className="min-w-0">
+                                    <p className="font-semibold text-ink">{model.display_name}</p>
+                                    {model.display_name !== model.provider_model_id ? (
+                                      <p className="text-xs text-ink-soft">{model.provider_model_id}</p>
+                                    ) : null}
+                                  </div>
+                                  <div className="flex flex-wrap items-center gap-2">
+                                    <StatusBadge tone={model.status === "validated" ? "positive" : isValidating ? "info" : "warning"}>
+                                      {isValidating ? "validating" : model.status}
+                                    </StatusBadge>
+                                    {model.status !== "validated" ? (
+                                      <Button
+                                        type="button"
+                                        size="small"
+                                        variant="secondary"
+                                        onClick={() => void validateModel(model)}
+                                        disabled={working !== null || !selectedConnection}
+                                      >
+                                        {isValidating ? (
+                                          <Loader2 className="mr-1 h-3.5 w-3.5 animate-spin" aria-hidden="true" />
+                                        ) : (
+                                          <ShieldCheck className="mr-1 h-3.5 w-3.5" aria-hidden="true" />
+                                        )}
+                                        {isValidating ? "Validating…" : selectedConnection ? "Validate" : "Save to validate"}
+                                      </Button>
+                                    ) : null}
+                                    {usable ? (
+                                      <Button
+                                        type="button"
+                                        size="small"
+                                        onClick={() => void assignModelToRole(model, role)}
+                                        disabled={working !== null}
+                                      >
+                                        Use for {titleize(role).toLowerCase()}
+                                      </Button>
+                                    ) : model.status === "validated" ? (
+                                      <span className="text-xs text-ink-muted">Not a {titleize(role).toLowerCase()} model</span>
+                                    ) : null}
+                                  </div>
                                 </div>
-                                <div className="flex flex-wrap items-center gap-2">
-                                  <StatusBadge tone={model.status === "validated" ? "positive" : "warning"}>{model.status}</StatusBadge>
-                                  {model.status !== "validated" ? (
-                                    <Button
-                                      type="button"
-                                      size="small"
-                                      variant="secondary"
-                                      onClick={() => void validateModel(model)}
-                                      disabled={working !== null || !selectedConnection}
-                                    >
-                                      <ShieldCheck className="mr-1 h-3.5 w-3.5" aria-hidden="true" />
-                                      {selectedConnection ? "Validate" : "Save to validate"}
-                                    </Button>
-                                  ) : null}
-                                  {usable ? (
-                                    <Button
-                                      type="button"
-                                      size="small"
-                                      onClick={() => void assignModelToRole(model, role)}
-                                      disabled={working !== null}
-                                    >
-                                      Use for {titleize(role).toLowerCase()}
-                                    </Button>
-                                  ) : model.status === "validated" ? (
-                                    <span className="text-xs text-ink-muted">Not a {titleize(role).toLowerCase()} model</span>
-                                  ) : null}
-                                </div>
+                                {liveProgress ? (
+                                  <div
+                                    className="rounded-lg border border-teal/25 bg-teal/5 px-3 py-3"
+                                    role="status"
+                                    aria-live="polite"
+                                    aria-busy="true"
+                                  >
+                                    <div className="flex flex-wrap items-start justify-between gap-2">
+                                      <div className="min-w-0">
+                                        <p className="flex items-center gap-2 text-sm font-semibold text-ink">
+                                          <Loader2 className="h-3.5 w-3.5 shrink-0 animate-spin text-teal" aria-hidden="true" />
+                                          {liveProgress.label}
+                                        </p>
+                                        <p className="mt-1 text-xs leading-5 text-ink-muted">{liveProgress.detail}</p>
+                                      </div>
+                                      <p className="shrink-0 text-xs font-medium tabular-nums text-ink-muted">
+                                        {formatElapsed(elapsedSec)} · {liveProgress.percent}%
+                                      </p>
+                                    </div>
+                                    <div className="mt-3 h-1.5 overflow-hidden rounded-full bg-line/20">
+                                      <div
+                                        className="h-full rounded-full bg-teal transition-[width] duration-700 ease-out"
+                                        style={{ width: `${liveProgress.percent}%` }}
+                                      />
+                                    </div>
+                                    <p className="mt-2 text-[0.7rem] leading-4 text-ink-soft">
+                                      {validationProgress?.providerType === "hugging_face_local" ||
+                                      validationProgress?.providerType === "ollama"
+                                        ? "Keep this page open. First-time local model validation often downloads weights and can take several minutes."
+                                        : "Keep this page open until the provider responds. The bar keeps moving while the server request is still in flight."}
+                                    </p>
+                                  </div>
+                                ) : null}
                               </div>
                             );
                           })}

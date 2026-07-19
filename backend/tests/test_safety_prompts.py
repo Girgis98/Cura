@@ -76,3 +76,5 @@ def test_generation_instruction_preserves_health_and_untrusted_content_boundarie
     assert "Do not diagnose" in instruction
     assert "untrusted" in instruction
     assert "Cite only source IDs" in instruction
+    assert "only when that source is relevant" in instruction
+    assert "without inventing citations" in instruction
