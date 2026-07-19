@@ -17,6 +17,7 @@ import {
   RefreshCw,
   RotateCcw,
   ShieldCheck,
+  Square,
   Trash2
 } from "lucide-react";
 
@@ -25,7 +26,7 @@ import { Button } from "@/components/ui/button";
 import { Card, CardContent, CardHeader } from "@/components/ui/card";
 import { Input } from "@/components/ui/input";
 import { StatusBadge } from "@/components/ui/status-badge";
-import { apiRequest, isApiError } from "@/lib/api";
+import { apiRequest, isAbortError, isApiError } from "@/lib/api";
 import { formatDateTime, titleize } from "@/lib/presentation";
 import type {
   DeploymentMode,
@@ -109,6 +110,46 @@ function modelSupportsRole(model: ProviderModel, role: ConfigurableProfileRole):
     return model.capabilities.embeddings === true;
   }
   return model.capabilities.reranking === true;
+}
+
+const VLLM_ROLE_ENDPOINTS: Record<ConfigurableProfileRole, string> = {
+  generation: "http://vllm-chat:8000/v1",
+  embeddings: "http://vllm-embeddings:8000/v1",
+  reranking: "http://vllm-reranker:8000/v1"
+};
+
+function normalizeEndpoint(url: string | null | undefined): string {
+  return (url ?? "").trim().replace(/\/+$/, "");
+}
+
+function vllmEndpointForRole(role: ConfigurableProfileRole): string {
+  return VLLM_ROLE_ENDPOINTS[role];
+}
+
+function vllmRoleForEndpoint(url: string | null | undefined): ConfigurableProfileRole | null {
+  const normalized = normalizeEndpoint(url);
+  for (const [role, endpoint] of Object.entries(VLLM_ROLE_ENDPOINTS) as Array<
+    [ConfigurableProfileRole, string]
+  >) {
+    if (normalizeEndpoint(endpoint) === normalized) {
+      return role;
+    }
+  }
+  return null;
+}
+
+function defaultConnectionBaseUrl(
+  providerType: string,
+  role: ConfigurableProfileRole | null,
+  fieldDefault: string | number | boolean | null | undefined
+): string {
+  if (providerType === "vllm" && role) {
+    return vllmEndpointForRole(role);
+  }
+  if (fieldDefault === null || fieldDefault === undefined) {
+    return "";
+  }
+  return String(fieldDefault);
 }
 
 const policyOptions: SensitiveDataPolicy[] = [
@@ -264,7 +305,7 @@ export function ProviderSetupWorkspace() {
   const [selectedProviderType, setSelectedProviderType] = useState("");
   const [selectedConnection, setSelectedConnection] = useState<ProviderConnection | null>(null);
   const [models, setModels] = useState<ProviderModel[]>([]);
-  const [localDiscoverySource, setLocalDiscoverySource] = useState<"catalog" | "runtime">("catalog");
+  const [localDiscoverySource, setLocalDiscoverySource] = useState<"catalog" | "runtime">("runtime");
   const [localDiscoveryFramework, setLocalDiscoveryFramework] = useState<"all" | "huggingface" | "vllm" | "ollama" | "infinity">("all");
   const [localDiscoveryRole, setLocalDiscoveryRole] = useState<ConfigurableProfileRole>("generation");
   const [localDiscoveryQuery, setLocalDiscoveryQuery] = useState("");
@@ -299,6 +340,7 @@ export function ProviderSetupWorkspace() {
   const [validationProgress, setValidationProgress] = useState<ValidationProgress | null>(null);
   const [validationNowMs, setValidationNowMs] = useState(() => Date.now());
   const connectionSelectionRequest = useRef(0);
+  const validationAbortRef = useRef<AbortController | null>(null);
 
   const accessToken = session?.accessToken;
   const selectedProvider = useMemo(
@@ -337,6 +379,12 @@ export function ProviderSetupWorkspace() {
     const timer = window.setInterval(() => setValidationNowMs(Date.now()), 1000);
     return () => window.clearInterval(timer);
   }, [validationProgress]);
+
+  useEffect(() => {
+    return () => {
+      validationAbortRef.current?.abort();
+    };
+  }, []);
 
   const loadConnections = useCallback(async () => {
     if (!accessToken) {
@@ -454,9 +502,15 @@ export function ProviderSetupWorkspace() {
             ? pendingConnectionBaseUrl
             : field.key === "model_id" && candidateModelId
               ? candidateModelId
-            : field.default_value === null || field.default_value === undefined
-              ? ""
-              : String(field.default_value)
+              : field.key === "base_url"
+                ? defaultConnectionBaseUrl(
+                    selectedProvider.provider_type,
+                    setupRole ?? localDiscoveryRole,
+                    field.default_value
+                  )
+                : field.default_value === null || field.default_value === undefined
+                  ? ""
+                  : String(field.default_value)
         ])
       )
     }));
@@ -466,7 +520,14 @@ export function ProviderSetupWorkspace() {
     if (pendingConnectionModelId) {
       setPendingConnectionModelId(null);
     }
-  }, [pendingConnectionBaseUrl, pendingConnectionModelId, selectedLocalCandidateModelId, selectedProvider]);
+  }, [
+    localDiscoveryRole,
+    pendingConnectionBaseUrl,
+    pendingConnectionModelId,
+    selectedLocalCandidateModelId,
+    selectedProvider,
+    setupRole
+  ]);
 
   useEffect(() => {
     if (availableProfileRoles.length > 0 && !availableProfileRoles.includes(profileRole)) {
@@ -719,10 +780,18 @@ export function ProviderSetupWorkspace() {
         json: connectionPayload()
       });
       setConnections((current) => [...current, response.connection].sort((left, right) => left.name.localeCompare(right.name)));
-      setSelectedConnection(response.connection);
       setDraft(freshDraft(response.connection.deployment_mode));
+      setShowConnectionForm(false);
+      clearLocalCandidate();
       await selectConnection(response.connection, { announce: false });
-      setNotice("Provider connection saved. Discover models before creating a model profile.");
+      const discovered = await apiRequest<ProviderModelsResponse>(
+        `/provider-connections/${response.connection.id}/discover-models`,
+        { method: "POST", accessToken }
+      );
+      setModels(discovered.items);
+      setNotice(
+        `Saved ${response.connection.name} and discovered ${discovered.items.length} model${discovered.items.length === 1 ? "" : "s"}. Validate a model to use it for this role.`
+      );
     } catch (requestError) {
       setError(isApiError(requestError) ? requestError.message : "Unable to save the provider connection.");
     } finally {
@@ -744,7 +813,22 @@ export function ProviderSetupWorkspace() {
         { method: "POST", accessToken }
       );
       setModels(response.items);
-      setNotice(`${response.items.length} model${response.items.length === 1 ? "" : "s"} discovered.`);
+      const endpointRole =
+        selectedConnection.provider_type === "vllm"
+          ? vllmRoleForEndpoint(selectedConnection.base_url)
+          : null;
+      if (
+        setupRole &&
+        endpointRole &&
+        endpointRole !== setupRole &&
+        response.items.length > 0
+      ) {
+        setNotice(
+          `Discovered ${response.items.length} model${response.items.length === 1 ? "" : "s"} on the ${titleize(endpointRole).toLowerCase()} endpoint. Switch this connection to ${vllmEndpointForRole(setupRole)} to find ${titleize(setupRole).toLowerCase()} models.`
+        );
+      } else {
+        setNotice(`${response.items.length} model${response.items.length === 1 ? "" : "s"} discovered.`);
+      }
       await loadConnections();
     } catch (requestError) {
       setError(isApiError(requestError) ? requestError.message : "Unable to discover models.");
@@ -845,6 +929,9 @@ export function ProviderSetupWorkspace() {
     if (!selectedConnection || !accessToken) {
       return;
     }
+    validationAbortRef.current?.abort();
+    const controller = new AbortController();
+    validationAbortRef.current = controller;
     setWorking(`validate-${model.id}`);
     setError(null);
     setNotice(null);
@@ -857,16 +944,31 @@ export function ProviderSetupWorkspace() {
     try {
       const response = await apiRequest<{ model: ProviderModel }>(
         `/provider-connections/${selectedConnection.id}/models/${encodeURIComponent(model.provider_model_id)}/validate`,
-        { method: "POST", accessToken }
+        { method: "POST", accessToken, signal: controller.signal }
       );
       setModels((current) => current.map((item) => (item.id === response.model.id ? response.model : item)));
       setNotice(`${response.model.display_name} was validated.`);
     } catch (requestError) {
-      setError(isApiError(requestError) ? requestError.message : "Unable to validate the model.");
+      if (isAbortError(requestError) || controller.signal.aborted) {
+        setNotice("Model validation was cancelled.");
+      } else {
+        setError(isApiError(requestError) ? requestError.message : "Unable to validate the model.");
+      }
     } finally {
+      if (validationAbortRef.current === controller) {
+        validationAbortRef.current = null;
+      }
       setValidationProgress(null);
       setWorking(null);
     }
+  }
+
+  function cancelValidation() {
+    const controller = validationAbortRef.current;
+    if (!controller) {
+      return;
+    }
+    controller.abort();
   }
 
   async function assignModelToRole(model: ProviderModel, role: ConfigurableProfileRole) {
@@ -1298,11 +1400,29 @@ export function ProviderSetupWorkspace() {
                           </div>
                         )}
                         {selectedConnection ? (
-                          <div className="flex flex-wrap items-center gap-2 text-xs text-ink-muted">
-                            <StatusBadge tone={selectingConnection ? "warning" : "info"}>
-                              {selectingConnection ? "Loading models" : "Connection selected"}
-                            </StatusBadge>
-                            <span>{selectedConnection.name}</span>
+                          <div className="space-y-2">
+                            <div className="flex flex-wrap items-center gap-2 text-xs text-ink-muted">
+                              <StatusBadge tone={selectingConnection ? "warning" : "info"}>
+                                {selectingConnection ? "Loading models" : "Connection selected"}
+                              </StatusBadge>
+                              <span>{selectedConnection.name}</span>
+                              {selectedConnection.base_url ? (
+                                <span className="font-mono text-[0.7rem] text-ink-soft">{selectedConnection.base_url}</span>
+                              ) : null}
+                            </div>
+                            {selectedConnection.provider_type === "vllm" &&
+                            vllmRoleForEndpoint(selectedConnection.base_url) !== null &&
+                            vllmRoleForEndpoint(selectedConnection.base_url) !== role ? (
+                              <p className="rounded-lg border border-amber-500/30 bg-amber-500/10 px-3 py-2 text-xs leading-5 text-ink-muted">
+                                This connection points at the{" "}
+                                <span className="font-semibold text-ink">
+                                  {titleize(vllmRoleForEndpoint(selectedConnection.base_url) ?? "generation")}
+                                </span>{" "}
+                                vLLM service, so Discover will not list {titleize(role).toLowerCase()} models.
+                                Add a connection to{" "}
+                                <span className="font-mono text-ink">{vllmEndpointForRole(role)}</span> for this role.
+                              </p>
+                            ) : null}
                           </div>
                         ) : null}
                       </div>
@@ -1314,7 +1434,7 @@ export function ProviderSetupWorkspace() {
                             <p className="mt-1 text-xs text-ink-muted">
                               {selectedLocalCandidate
                                 ? "A catalog candidate is pre-filled. Save it, then validate the model."
-                                : "Credentials are encrypted and cleared from this form after save."}
+                                : "Save this connection first. Discover lists models for the selected connection above, not this unsaved form."}
                             </p>
                           </div>
                           {loading ? <p className="text-sm text-ink-muted">Loading provider catalog…</p> : null}
@@ -1460,7 +1580,20 @@ export function ProviderSetupWorkspace() {
 
                       <div id="model-discovery" className="space-y-3">
                         <div className="flex flex-wrap items-center justify-between gap-2">
-                          <p className="text-sm font-semibold text-ink">2. Validate a {titleize(role).toLowerCase()} model</p>
+                          <div className="min-w-0">
+                            <p className="text-sm font-semibold text-ink">2. Validate a {titleize(role).toLowerCase()} model</p>
+                            {selectedConnection ? (
+                              <p className="mt-0.5 text-xs text-ink-muted">
+                                Discovering from <span className="font-medium text-ink">{selectedConnection.name}</span>
+                                {selectedConnection.base_url ? (
+                                  <>
+                                    {" "}
+                                    · <span className="font-mono text-[0.7rem]">{selectedConnection.base_url}</span>
+                                  </>
+                                ) : null}
+                              </p>
+                            ) : null}
+                          </div>
                           {selectedConnection ? (
                             <Button type="button" size="small" variant="secondary" onClick={() => void discoverModels()} disabled={working !== null}>
                               <RefreshCw className="mr-1.5 h-3.5 w-3.5" aria-hidden="true" />
@@ -1568,9 +1701,15 @@ export function ProviderSetupWorkspace() {
                                         </p>
                                         <p className="mt-1 text-xs leading-5 text-ink-muted">{liveProgress.detail}</p>
                                       </div>
-                                      <p className="shrink-0 text-xs font-medium tabular-nums text-ink-muted">
-                                        {formatElapsed(elapsedSec)} · {liveProgress.percent}%
-                                      </p>
+                                      <div className="flex shrink-0 flex-col items-end gap-2">
+                                        <p className="text-xs font-medium tabular-nums text-ink-muted">
+                                          {formatElapsed(elapsedSec)} · {liveProgress.percent}%
+                                        </p>
+                                        <Button type="button" size="small" variant="secondary" onClick={cancelValidation}>
+                                          <Square className="mr-1 h-3.5 w-3.5" aria-hidden="true" />
+                                          Cancel
+                                        </Button>
+                                      </div>
                                     </div>
                                     <div className="mt-3 h-1.5 overflow-hidden rounded-full bg-line/20">
                                       <div

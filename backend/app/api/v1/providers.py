@@ -257,7 +257,7 @@ def _connection_fields(
             return {
                 ProviderType.OLLAMA: "Optional; defaults to the internal Ollama service.",
                 ProviderType.INFINITY: "Optional; defaults to the internal Infinity service using the configured embedding model.",
-                ProviderType.VLLM: "Defaults to chat. Use vllm-embeddings or vllm-reranker for separate role connections.",
+                ProviderType.VLLM: "Defaults to the role you are setting up: vllm-chat, vllm-embeddings, or vllm-reranker.",
             }.get(provider_type)
         if key == "device":
             return "Optional local device override, for example cuda or cpu."

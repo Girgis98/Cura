@@ -114,6 +114,7 @@ def test_local_provider_catalog_exposes_internal_defaults_without_required_token
     assert ollama_fields["base_url"].default_value == "http://ollama:11434"
     assert vllm_fields["bearer_token"].required is False
     assert "vllm-embeddings" in str(vllm_fields["base_url"].help_text)
+    assert "role you are setting up" in str(vllm_fields["base_url"].help_text)
     assert infinity_fields["base_url"].default_value == "http://infinity:7997"
 
 

@@ -33,11 +33,14 @@ _FRAMEWORK_PROVIDER: dict[CatalogFramework, ProviderType] = {
     "ollama": ProviderType.OLLAMA,
     "infinity": ProviderType.INFINITY,
 }
-_HUGGING_FACE_PIPELINE: dict[ProviderRole, str] = {
-    ProviderRole.GENERATION: "text-generation",
-    ProviderRole.EMBEDDINGS: "feature-extraction",
+# Embeddings models are published under more than one Hub pipeline tag.
+# feature-extraction covers classic TEI-style encoders; sentence-similarity
+# covers Sentence Transformers models such as Alibaba-NLP/gte-*.
+_HUGGING_FACE_PIPELINE_TAGS: dict[ProviderRole, tuple[str, ...]] = {
+    ProviderRole.GENERATION: ("text-generation",),
+    ProviderRole.EMBEDDINGS: ("feature-extraction", "sentence-similarity"),
     # Cross-encoders are generally published with this Transformers task.
-    ProviderRole.RERANKING: "text-classification",
+    ProviderRole.RERANKING: ("text-classification",),
 }
 _MODEL_LINK = re.compile(r"^/library/([^/?#]+)$")
 
@@ -89,29 +92,45 @@ async def search_huggingface(
 ) -> list[ProviderModel]:
     """Search public Hugging Face model metadata for HF, vLLM, or Infinity."""
 
-    params: dict[str, str | int] = {
-        "limit": min(max(limit, 1), 50),
-        "sort": "downloads",
-        "direction": "-1",
-        "pipeline_tag": _HUGGING_FACE_PIPELINE[role],
-    }
-    if query:
-        params["search"] = query
+    capped = min(max(limit, 1), 50)
+    pipeline_tags = _HUGGING_FACE_PIPELINE_TAGS[role]
+    # Pull a full page from each pipeline tag, then merge. Otherwise the first
+    # tag can consume the entire limit and hide models published only under a
+    # later tag (for example sentence-similarity embeddings such as gte-*).
+    per_tag_limit = capped
+    ranked: list[tuple[int, ProviderModel]] = []
+    seen: set[str] = set()
     try:
         async with httpx.AsyncClient(timeout=12.0, follow_redirects=False) as client:
-            response = await client.get(f"{_HUGGING_FACE_API}?{urlencode(params)}")
-            response.raise_for_status()
-            payload = response.json()
+            for pipeline_tag in pipeline_tags:
+                params: dict[str, str | int] = {
+                    "limit": per_tag_limit,
+                    "sort": "downloads",
+                    "direction": "-1",
+                    "pipeline_tag": pipeline_tag,
+                }
+                if query:
+                    params["search"] = query
+                response = await client.get(f"{_HUGGING_FACE_API}?{urlencode(params)}")
+                response.raise_for_status()
+                payload = response.json()
+                if not isinstance(payload, list):
+                    raise RuntimeError("The Hugging Face model catalog returned invalid metadata")
+                for item in payload:
+                    model = _model_from_hub_item(item, role=role)
+                    if model is None or model.model_id in seen:
+                        continue
+                    seen.add(model.model_id)
+                    downloads_raw = model.metadata.get("downloads", "0") if model.metadata else "0"
+                    try:
+                        downloads = int(downloads_raw)
+                    except ValueError:
+                        downloads = 0
+                    ranked.append((downloads, model))
     except (httpx.HTTPError, ValueError) as error:
         raise RuntimeError("The Hugging Face model catalog is unavailable") from error
-    if not isinstance(payload, list):
-        raise RuntimeError("The Hugging Face model catalog returned invalid metadata")
-    models: list[ProviderModel] = []
-    for item in payload:
-        model = _model_from_hub_item(item, role=role)
-        if model is not None:
-            models.append(model)
-    return models
+    ranked.sort(key=lambda entry: entry[0], reverse=True)
+    return [model for _, model in ranked[:capped]]
 
 
 def _ollama_models_from_html(html: str, *, role: ProviderRole) -> list[ProviderModel]:
