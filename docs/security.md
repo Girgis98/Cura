@@ -19,6 +19,19 @@ Operational telemetry records safe identifiers and counts: request/trace IDs, ro
 
 ## Boundaries and operational follow-up
 
-The in-memory rate limiter is adequate only for the single-process Compose MVP. Multi-replica deployment needs a shared gateway or rate-limit service. Malware scanning, OIDC/MFA, managed secret storage, backup/restore operations, and an external security review are deployment responsibilities that must be completed before handling real sensitive data.
+### Current challenge-scope controls
 
-No safeguard relies on a system prompt alone. Retrieval content is untrusted, and security-relevant actions remain server-side, authorized, validated, and auditable.
+The in-memory rate limiter is adequate only for the single-process Compose MVP.
+Demo accounts, local storage, and synthetic fixtures are development aids, not
+a production identity or retention program.
+
+### Recommended before real sensitive data
+
+Multi-replica deployment needs a shared gateway or rate-limit service. Malware
+scanning, OIDC/MFA, managed secret storage, backup/restore operations, network
+segmentation, and an external security review are deployment responsibilities
+that must be completed before handling real sensitive data.
+
+No safeguard relies on a system prompt alone. Retrieval content is untrusted,
+and security-relevant actions remain server-side, authorized, validated, and
+auditable.

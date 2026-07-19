@@ -2,7 +2,7 @@
 	deploy up up-detached down reset-data logs ps \
 	backend-sync backend-check backend-test backend-integration \
 	frontend-node-check frontend-install frontend-check frontend-e2e frontend-all-container \
-	evaluation docs-check compose-check architecture-check test-all observability-up observability-down
+	evaluation docs-check compose-check test-all observability-up observability-down
 
 OBSERVABILITY_COMPOSE = docker compose -f compose.yaml -f infra/docker-compose.observability.yml --profile observability
 PLAYWRIGHT_TEST_IMAGE = mcr.microsoft.com/playwright:v1.61.1-noble
@@ -71,9 +71,6 @@ evaluation:
 
 docs-check:
 	python3 scripts/check_docs.py
-
-architecture-check:
-	bash scripts/sentrux_source_snapshot.sh
 
 compose-check:
 	@test -f .env || { echo "Missing .env; copy .env.example and configure deployment settings."; exit 1; }

@@ -1,30 +1,8 @@
-# Conversation memory and Admin LLM Playground
+# Conversation memory and Admin LLM playground
 
-## Previous patient-conversation memory behavior
-
-Before this change, patient chat used a hard-coded recent window:
-
-1. Load the last 8 patient-visible messages.
-2. Truncate each to 1,200 characters.
-3. Embed that list as JSON text inside a single system prompt, together with a
-   truncated `summary_json` dump.
-4. Send exactly one system message and one human message to the provider.
-
-`summary_json` was updated after each turn by overwriting a few string fields
-(`user_goal`, `questions_answered`, …). It was **not** an LLM-generated
-cumulative memory, and it was not token-budgeted against the selected model’s
-context window. `ProviderModel.context_window` was discovered for admin UI use
-but never consulted at generation time. Concurrent summary writes were not
-locked.
-
-## Gaps identified
-
-- No structured multi-turn `user`/`assistant` history for the provider.
-- No pre-request token-budget check against the model context window.
-- No progressive LLM summarization when history grew.
-- No durable cumulative text summary with a “summarized through” pointer.
-- No conversation-type discrimination for admin evaluation sessions.
-- No admin surface for testing the raw configured LLM.
+Cura uses a shared, token-aware conversation memory service for patient chat
+and the administrator LLM playground. Memory is application-owned: the model
+never decides what is retained, summarized, or excluded.
 
 ## Shared memory architecture
 
@@ -73,9 +51,9 @@ JSON, memory extracts the `answer` field before packing or summarizing.
 | summary max tokens | `CURA_CONVERSATION_MEMORY_SUMMARY_MAX_TOKENS` | `1500` |
 | fallback context window | `CURA_CONVERSATION_MEMORY_FALLBACK_CONTEXT_WINDOW` | `8192` |
 
-## Database migration
+## Persistence
 
-`backend/alembic/versions/0008_conversation_memory.py` adds:
+Migration `backend/alembic/versions/0008_conversation_memory.py` adds:
 
 - `conversation_type` (`patient` | `admin_playground`)
 - nullable `knowledge_base_id` (playground only)

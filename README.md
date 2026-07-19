@@ -46,12 +46,31 @@ patient-specific conversations.
 See [the architecture](docs/architecture.md), [RAG design](docs/rag-design.md),
 [handoff design](docs/handoff.md), [provider design](docs/provider-design.md),
 [security design](docs/security.md), [user workflows](docs/user-workflows.md),
-[workflow audit](docs/workflow-audit.md), and [API guide](docs/api.md) for the
-implementation boundaries. The maintained-source dependency evidence and
-Sentrux refactoring record are in
-[architecture quality](docs/architecture-quality.md).
+[conversation memory](docs/conversation-memory.md), and
+[API guide](docs/api.md) for implementation boundaries.
 
-For the assessment submission, see the concise
+## Assessment deliverables
+
+| Deliverable | Location |
+| --- | --- |
+| Source code | Repository root (`backend/`, `frontend/`, `evaluation/`, `compose.yaml`) |
+| Setup and deployment instructions | This README and [docs/DEPLOYMENT.md](docs/DEPLOYMENT.md) |
+| High-level architecture diagram | Mermaid diagram in [docs/architecture.md](docs/architecture.md) |
+| API documentation | [docs/api.md](docs/api.md) and interactive OpenAPI at `/docs` |
+| Technical explanation | [docs/TECHNICAL_OVERVIEW.md](docs/TECHNICAL_OVERVIEW.md) |
+| Security considerations | [docs/security.md](docs/security.md) |
+| Test and evaluation report | [docs/TEST_REPORT.md](docs/TEST_REPORT.md) |
+| Demonstration guide | [docs/DEMO_GUIDE.md](docs/DEMO_GUIDE.md) |
+| Assessment traceability | [docs/assessment-traceability.md](docs/assessment-traceability.md) |
+| RAG and evidence design | [docs/rag-design.md](docs/rag-design.md) |
+| Human handoff design | [docs/handoff.md](docs/handoff.md) |
+| Provider and privacy design | [docs/provider-design.md](docs/provider-design.md) |
+| Observability design | [docs/observability.md](docs/observability.md) |
+| User-story catalogue | [docs/user-workflows.md](docs/user-workflows.md) |
+| Screen/API workflow audit | [docs/workflow-audit.md](docs/workflow-audit.md) |
+| Automated coverage matrix | [docs/test-coverage-matrix.md](docs/test-coverage-matrix.md) |
+
+For the assessment submission, start with the concise
 [technical overview](docs/TECHNICAL_OVERVIEW.md) and the
 [assessment traceability matrix](docs/assessment-traceability.md).
 
@@ -104,6 +123,9 @@ CURA_SEED_DEMO_USERS=true. They are synthetic credentials, not a production
 identity solution.
 
 ## Five-minute recruiter demo
+
+Follow the step-by-step evaluator path in
+[docs/DEMO_GUIDE.md](docs/DEMO_GUIDE.md). Summary:
 
 1. Start the stack and sign in as the administrator.
 2. Open **Admin → Provider setup**. Configure an approved local or cloud
@@ -324,14 +346,15 @@ make frontend-check     # lint, type-check, and build
 make frontend-e2e       # install Chromium and run browser smoke tests
 make evaluation         # validate synthetic fixtures
 make docs-check         # verify required docs and relative documentation links
-make architecture-check # check maintained-source dependency constraints with Sentrux
 make compose-check      # validate Compose configuration
 make test-all           # run every verification suite (frontend runs in Playwright Docker)
 ~~~
 
 make down stops the stack but preserves volumes. make reset-data is the
 explicit destructive command for removing local database, document, model, and
-metrics volumes.
+metrics volumes. Deployment details are in
+[docs/DEPLOYMENT.md](docs/DEPLOYMENT.md). Recorded verification results are in
+[docs/TEST_REPORT.md](docs/TEST_REPORT.md).
 
 ## Observability
 
@@ -386,7 +409,9 @@ data-handling constraints are in [docs/observability.md](docs/observability.md).
 
 ## Verified release-gate result (2026-07-19)
 
-The current deliverable was verified with `make test-all`:
+The current deliverable was verified with `make test-all`. See
+[docs/TEST_REPORT.md](docs/TEST_REPORT.md) for the suite breakdown and how to
+reproduce it. In summary:
 
 - Backend Ruff, formatting, mypy (98 source files), pip-audit, and **434
   passed** unit/API/story tests. The default run reports one intentional skip
@@ -410,20 +435,21 @@ files, and other runtime byproducts are ignored and are not deliverables.
 ~~~text
 backend/       FastAPI modular monolith, Alembic, uv lockfile, pytest suite
 frontend/      Next.js/TypeScript/Tailwind UI and Playwright smoke tests
-frontend/design/ Interactive UX prototype for the redesign migration
 evaluation/    Synthetic knowledge base, regression cases, scoring utility
 infra/         Optional observability Compose overlay and collector config
-docs/          Architecture, RAG, safety/handoff, provider, API, security docs
+docs/          Architecture, API, security, deployment, and assessment docs
 compose.yaml   One-command core deployment
+LICENSE        PolyForm Noncommercial License 1.0.0
 ~~~
 
 ## Documentation and source-control policy
 
-The README, `docs/`, `backend/README.md`, the UX prototype in
-`frontend/design/`, and the synthetic evaluation knowledge base are versioned
-source assets. Update the relevant document whenever an API contract,
-deployment setting, provider behaviour, safety boundary, or verification flow
-changes, then run `make docs-check`.
+The root README, the documents listed under **Assessment deliverables**, and
+the synthetic evaluation knowledge base are versioned submission assets.
+Internal working notes, generated architecture reports, browser artifacts, and
+superseded design prototypes are not part of this branch. Update the relevant
+document whenever an API contract, deployment setting, provider behaviour,
+safety boundary, or verification flow changes, then run `make docs-check`.
 
 Local `.env` files, package/build caches, browser reports, evaluation result
 exports under `artifacts/`, coverage output, traces, and other runtime
@@ -433,3 +459,12 @@ or generated test output in documentation or source control.
 The generated OpenAPI document at /openapi.json is the source of truth for
 request and response schemas. [docs/api.md](docs/api.md) explains the route
 groups and SSE event contract.
+
+## License
+
+This project is available for non-commercial use under the
+[PolyForm Noncommercial License 1.0.0](LICENSE). Inspection, study,
+modification, and non-commercial use are permitted. Commercial use, resale,
+commercial hosting, or incorporation into commercial products requires
+separate permission. This is a non-commercial source-available license, not
+an OSI-approved open-source license that permits unrestricted commercial use.

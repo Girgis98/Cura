@@ -1,8 +1,8 @@
 # Assessment traceability
 
-This matrix is derived from the three-page `AI Engineer Technical Challenge`
-PDF in the local assessment materials. Statuses describe executable evidence
-in this repository, not merely a UI label or design intention.
+This matrix maps the AI Engineer technical challenge requirements to
+executable evidence in this repository. Statuses describe implemented
+behavior and tests, not merely a UI label or design intention.
 
 ## Mandatory requirements
 
@@ -16,7 +16,7 @@ in this repository, not merely a UI label or design intention.
 | Escalation history preservation | Complete | durable conversations/messages/citations/handoff/audit rows | S2/S5 stories; PostgreSQL integration suite |
 | Human takeover and return to AI | Complete | atomic claim, ownership guard, return/close transitions | S4/S5 stories; agent UI tests |
 | Patient-information protection | Complete for challenge scope | JWT/RBAC, private storage, membership filtering, redacted telemetry | RBAC matrix, isolation, security, and redaction tests |
-| API security | Complete for challenge scope | FastAPI auth dependencies, role/service checks, validation, rate limiting | 83-case RBAC matrix; contract/error tests |
+| API security | Complete for challenge scope | FastAPI auth dependencies, role/service checks, validation, rate limiting | 84-case RBAC matrix; contract/error tests |
 | Prompt-injection protection | Complete defense-in-depth | `app/ingestion/scanner.py`, `app/safety/rules.py`, untrusted prompts, output/citation validation | direct/indirect injection fixtures and story S8 |
 | Sensitive-data protection | Complete for challenge scope | encrypted provider credentials, SSRF checks, secret masking, privacy policy | provider/security tests; no-secret logging assertions |
 | Audit logging | Complete | `app/audit`, persisted handoff/provider/document/review/user events | audit and story tests |
@@ -25,6 +25,9 @@ in this repository, not merely a UI label or design intention.
 | High-level architecture diagram | Complete | Mermaid diagram in `docs/architecture.md` | documentation link check |
 | API documentation | Complete | `docs/api.md` plus generated `/openapi.json` and `/docs` | OpenAPI contract tests |
 | 1–2 page technical explanation | Complete | [`TECHNICAL_OVERVIEW.md`](TECHNICAL_OVERVIEW.md) | documentation link check and manual length review |
+| Setup / deployment guide | Complete | root `README.md` and [`DEPLOYMENT.md`](DEPLOYMENT.md) | `scripts/check_docs.py` |
+| Demonstration guide | Complete | [`DEMO_GUIDE.md`](DEMO_GUIDE.md) | documentation link check |
+| Test report | Complete | [`TEST_REPORT.md`](TEST_REPORT.md) | re-run `make test-all` to refresh counts |
 
 ## Bonus requirements
 
