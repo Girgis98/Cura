@@ -74,6 +74,7 @@ from app.rag.workflow import stream_conversation_response
 from app.schemas.knowledge_bases import KnowledgeBaseRequestCreate
 from fastapi.testclient import TestClient
 from sqlalchemy import create_engine, select, text
+from sqlalchemy.exc import IntegrityError
 from sqlalchemy.orm import Session, sessionmaker
 from testcontainers.postgres import PostgresContainer
 
@@ -189,6 +190,47 @@ def _user(session: Session, *, email: str, role: UserRole) -> User:
     session.add(user)
     session.flush()
     return user
+
+
+def test_postgresql_rejects_duplicate_active_document_checksum(
+    handoff_session_factory: sessionmaker[Session],
+) -> None:
+    with handoff_session_factory() as session:
+        owner = _user(session, email="checksum-owner@example.test", role=UserRole.ADMIN)
+        first = Document(
+            title="First source",
+            filename="source.txt",
+            checksum="same-content-checksum",
+            status=DocumentStatus.READY,
+            mime_type="text/plain",
+            storage_path="/tmp/source.txt",
+            created_by=owner.id,
+        )
+        session.add(first)
+        session.commit()
+
+        session.add(
+            Document(
+                title="Duplicate source",
+                filename="duplicate.txt",
+                checksum="same-content-checksum",
+                status=DocumentStatus.QUEUED,
+                mime_type="text/plain",
+                storage_path="/tmp/duplicate.txt",
+                created_by=owner.id,
+            )
+        )
+        with pytest.raises(IntegrityError):
+            session.commit()
+        session.rollback()
+        assert (
+            len(
+                session.scalars(
+                    select(Document).where(Document.checksum == "same-content-checksum")
+                ).all()
+            )
+            == 1
+        )
 
 
 def _scoped_document(

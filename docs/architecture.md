@@ -148,8 +148,11 @@ stream is interrupted.
 
 ### Document ingestion
 
-1. A staff upload applies size, extension, MIME/content, checksum, and
-   duplicate checks before private storage and a durable ingestion-job record.
+1. A staff upload applies size, extension, MIME/content, and whole-file
+   SHA-256 checksum checks before private storage and a durable ingestion-job
+   record. One active document row per checksum is enforced by both the
+   service check and a race-safe database partial unique index, so duplicate
+   uploads cannot create a second parse, embedding, or retrieval-index entry.
    Uploads enter the shared ingested document library and have no required
    space destination. A ready source is included in patient retrieval only
    for published spaces to which it has an explicit membership. A patient-

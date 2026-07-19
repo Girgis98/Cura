@@ -18,7 +18,7 @@ from app.models.user import User
 
 
 class DuplicateDocumentError(ValueError):
-    """A document with the same checksum already exists in the knowledge base."""
+    """A document with the same complete-content checksum is already active."""
 
 
 class DocumentAssignmentError(ValueError):
@@ -38,14 +38,16 @@ def create_queued_document(
 ) -> Document:
     """Persist an immutable source record and durable ingestion job atomically."""
 
-    duplicate_filters = [
-        Document.checksum == upload.checksum,
-        Document.status != DocumentStatus.DELETED,
-        Document.knowledge_base_request_id.is_(None),
-    ]
-    duplicate = session.scalar(select(Document).where(*duplicate_filters))
+    duplicate = session.scalar(
+        select(Document).where(
+            Document.checksum == upload.checksum,
+            Document.status != DocumentStatus.DELETED,
+        )
+    )
     if duplicate is not None:
-        raise DuplicateDocumentError("An identical active document already exists")
+        raise DuplicateDocumentError(
+            "An identical document is already present in the ingested document library"
+        )
     normalized_title = " ".join(title.split()) or Path(upload.filename).stem
     document = Document(
         title=normalized_title[:500],
@@ -204,12 +206,13 @@ def create_pending_review_document(
     duplicate = session.scalar(
         select(Document).where(
             Document.checksum == upload.checksum,
-            Document.knowledge_base_request_id == knowledge_base_request_id,
             Document.status != DocumentStatus.DELETED,
         )
     )
     if duplicate is not None:
-        raise DuplicateDocumentError("An identical document is already attached to this request")
+        raise DuplicateDocumentError(
+            "An identical document is already present in the ingested document library"
+        )
     normalized_title = " ".join(title.split()) or Path(upload.filename).stem
     document = Document(
         title=normalized_title[:500],

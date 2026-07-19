@@ -245,7 +245,13 @@ export function KnowledgeBaseWorkspace() {
       setLanguage("");
       await selectDocument(response.document);
     } catch (requestError) {
-      setError(isApiError(requestError) ? requestError.message : "Unable to upload the document.");
+      setError(
+        isApiError(requestError) && requestError.code === "CONFLICT"
+          ? "This document is already ingested. Reuse it from the document library instead of uploading it again."
+          : isApiError(requestError)
+            ? requestError.message
+            : "Unable to upload the document."
+      );
     } finally {
       setWorking(null);
     }

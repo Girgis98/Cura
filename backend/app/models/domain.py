@@ -10,11 +10,13 @@ from sqlalchemy import (
     Boolean,
     DateTime,
     ForeignKey,
+    Index,
     Integer,
     String,
     Text,
     UniqueConstraint,
     func,
+    text,
 )
 from sqlalchemy import Enum as SqlEnum
 from sqlalchemy.orm import Mapped, mapped_column
@@ -278,6 +280,13 @@ class Document(Timestamped, Base):
     __tablename__ = "documents"
     __table_args__ = (
         UniqueConstraint("logical_document_id", "version", name="uq_document_version"),
+        Index(
+            "uq_documents_active_checksum",
+            "checksum",
+            unique=True,
+            postgresql_where=text("status <> 'deleted'"),
+            sqlite_where=text("status <> 'deleted'"),
+        ),
     )
 
     id: Mapped[str] = mapped_column(String(36), primary_key=True, default=_id)

@@ -8,6 +8,11 @@ compatibility projection only. Uploading creates a reusable library source;
 `assign` and `unassign` add or remove one space membership without moving,
 duplicating, or deleting the source.
 
+The complete uploaded-byte SHA-256 checksum is unique across active library
+and pending-review documents. Re-uploading an existing source returns `409`
+before storage, parsing, ingestion-job creation, embedding, or indexing; use
+the existing document ID and assign it to the desired space instead.
+
 All API routes below are rooted at `/api/v1` and require a bearer token unless noted otherwise. The API returns a safe `X-Request-ID` and `X-Trace-ID` correlation pair on normal responses.
 
 ## Route groups

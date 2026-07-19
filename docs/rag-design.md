@@ -8,9 +8,14 @@ The chat workflow uses LangChain prompt/runnable composition and provider abstra
 
 Supported uploads are PDF, DOCX, Markdown, HTML, and TXT. PDF extraction retains Markdown for structure-aware chunking and page-level provenance. Every chunk keeps the document/version, checksum, parser metadata, page range, heading/section, token count, and active embedding-index version.
 
-Staff-space uploads perform MIME/extension/size validation and duplicate
-checking, store the document privately, then the worker parses, normalizes,
-scans untrusted text for prompt-injection patterns, chunks, and indexes it.
+Staff-space uploads perform MIME/extension/size validation and whole-file
+SHA-256 duplicate checking, store the document privately, then the worker
+parses, normalizes, scans untrusted text for prompt-injection patterns,
+chunks, and indexes it. The database enforces one active document row per
+checksum, so duplicate uploads return `409` before a second ingestion job,
+parse, embedding, or retrieval-index entry can be created. The same rule
+applies to pending review attachments; once a source exists, spaces reuse its
+membership rather than re-uploading it.
 Patient-request uploads are a separate `PENDING_REVIEW` path: they have no
 space, job, chunks, or embeddings until an authorized approval atomically
 associates them with a processing space. Failed jobs retain a diagnostic

@@ -41,7 +41,7 @@ browser tab, then revalidated with `GET /auth/me`.
 | A4 | AI setup embedding-index controls | embedding-index rebuild/activate | Implemented; migration/index tests reject incompatible active vectors |
 | A5 | Knowledge → create space | `POST /knowledge-bases` | Implemented; schema/RBAC/integration coverage |
 | A6 | Knowledge → selected-space settings | `PATCH /knowledge-bases/{id}` | Implemented; UI validates chunk window/overlap and backend validates lifecycle |
-| A7 | Knowledge → upload/status/preview | document create/list/preview/reindex routes | Implemented; ingestion parser, chunking, scan, and pgvector integration tests |
+| A7 | Knowledge → upload/status/preview | document create/list/preview/reindex routes | Implemented; whole-file checksum uniqueness is enforced before storage/job creation and by the database partial index; ingestion parser, chunking, scan, and pgvector integration tests cover the path |
 | A7a | Knowledge → shared document library and space memberships | library upload, many-to-many assign/unassign routes, membership-aware tables | Implemented; zero-membership sources remain in the library, retrieval is restricted to published spaces with a membership, and every membership change is audited |
 | A8 | Knowledge → Publish / Archive | publish/archive routes | Implemented; assigned-document readiness is enforced, while zero-membership spaces may publish for small-talk-only operation |
 | A9 | Knowledge → Members | membership list/grant/revoke routes | Implemented; restricted-space grant/revoke integration coverage |
@@ -190,7 +190,7 @@ that cannot be proved by a unit test alone.
 | Empty/loading/error states | Knowledge catalog, request list/detail, review queue, agent queue/active list, users, and audit logs remain understandable with no data or a safe API failure. |
 | Space isolation | A patient cannot select unpublished, ungranted restricted/private, archived, or another user's requested space; switching KB starts a separate persisted conversation. |
 | Patient request lifecycle | Draft save, multi-file partial error, remove/replace, changes requested, resubmit, reject, processing failure, retry by staff, and ready action all have a visible next step. |
-| Staff ingestion lifecycle | Unsupported/duplicate/failed document gives a safe diagnostic; publish fails until active documents are ready; archive disables follow-on content operations. |
+| Staff ingestion lifecycle | Unsupported/duplicate/failed document gives a safe diagnostic; duplicate checks reject an active checksum before a second job or embedding; publish fails until active documents are ready; archive disables follow-on content operations. |
 | Review boundary | Pending files have no chunks/job; review agent default cannot approve or retry; moderator/admin can retry only approved failed ingestion. |
 | Member access | Grant makes a restricted/private published space visible to that known user; revoke removes it and server denies subsequent use. |
 | Provider/privacy lifecycle | Invalid credential/capability/privacy configuration cannot activate; local-to-cloud fallback stays blocked unless explicitly approved. |

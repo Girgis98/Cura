@@ -7,7 +7,7 @@ Cura is a challenge implementation for general health information. It does not c
 - JWT access tokens, Argon2 password hashes, and patient/agent/administrator roles.
 - Route-level role checks plus service-level ownership checks for patient conversations, human replies, document administration, and provider administration.
 - Encrypted provider credentials with masked hints; secrets are excluded from API responses, structured logs, traces, prompts, and audit metadata.
-- Upload extension/MIME/content validation, bounded request/upload sizes, checksum duplicate detection, private storage paths, and an explicit malware-scanning integration point.
+- Upload extension/MIME/content validation, bounded request/upload sizes, SHA-256 whole-file duplicate detection, private storage paths, and an explicit malware-scanning integration point. An active checksum is unique across the shared library and pending review uploads, including concurrent requests; a duplicate receives `409` before a second ingestion job, parse, embedding, or index write can be created.
 - Default-deny custom-provider URL validation: HTTPS and allowed ports, DNS/IP revalidation, metadata/private/link-local blocking, redirect restrictions, bounded response sizes, and a narrow header allowlist.
 - Fixed-window in-process rate limiting for the Compose MVP, security response headers, trusted-host/CORS configuration, request/trace correlation, and JSON structured logs with redacted error fields.
 - Deterministic health-safety rules, prompt-injection scanning for user and document text, untrusted-content delimiters, structured output validation, server-side citations, and a final unsafe-output guard.

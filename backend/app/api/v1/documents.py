@@ -4,6 +4,7 @@ from typing import Annotated
 
 from fastapi import APIRouter, Depends, File, Form, HTTPException, Query, UploadFile, status
 from sqlalchemy import select
+from sqlalchemy.exc import IntegrityError
 from sqlalchemy.orm import Session
 
 from app.api.dependencies import require_roles
@@ -37,6 +38,11 @@ router = APIRouter(prefix="/documents", tags=["knowledge base"])
 _staff_only = require_roles(UserRole.ADMIN, UserRole.MODERATOR)
 StaffOnly = Annotated[User, Depends(_staff_only)]
 DbSession = Annotated[Session, Depends(get_db)]
+_DUPLICATE_CHECKSUM_CONSTRAINT = "uq_documents_active_checksum"
+
+
+def _is_duplicate_checksum_conflict(error: IntegrityError) -> bool:
+    return _DUPLICATE_CHECKSUM_CONSTRAINT in str(error.orig)
 
 
 def _document_space_ids(session: Session, document_ids: list[str]) -> dict[str, list[str]]:
@@ -140,9 +146,15 @@ async def upload_document(
         session.refresh(document)
     except DuplicateDocumentError as error:
         session.rollback()
-        raise HTTPException(
-            status_code=409, detail="An identical document already exists"
-        ) from error
+        raise HTTPException(status_code=409, detail=str(error)) from error
+    except IntegrityError as error:
+        session.rollback()
+        if _is_duplicate_checksum_conflict(error):
+            raise HTTPException(
+                status_code=409,
+                detail="An identical document is already present in the ingested document library",
+            ) from error
+        raise
     except UploadValidationError as error:
         session.rollback()
         raise HTTPException(status_code=422, detail=str(error)) from error

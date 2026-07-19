@@ -6,6 +6,7 @@ from typing import Annotated, NoReturn
 
 from fastapi import APIRouter, Depends, File, Form, HTTPException, UploadFile, status
 from sqlalchemy import select
+from sqlalchemy.exc import IntegrityError
 from sqlalchemy.orm import Session
 
 from app.api.dependencies import get_current_user, require_roles
@@ -80,6 +81,12 @@ ReviewerOnly = Annotated[
     User, Depends(require_roles(UserRole.ADMIN, UserRole.MODERATOR, UserRole.REVIEW_AGENT))
 ]
 DbSession = Annotated[Session, Depends(get_db)]
+
+_DUPLICATE_CHECKSUM_CONSTRAINT = "uq_documents_active_checksum"
+
+
+def _is_duplicate_checksum_conflict(error: IntegrityError) -> bool:
+    return _DUPLICATE_CHECKSUM_CONSTRAINT in str(error.orig)
 
 
 def _space_public(space: KnowledgeBase) -> KnowledgeBasePublic:
@@ -574,6 +581,14 @@ async def upload_request_document(
     except DuplicateDocumentError as error:
         session.rollback()
         raise HTTPException(status_code=409, detail=str(error)) from error
+    except IntegrityError as error:
+        session.rollback()
+        if _is_duplicate_checksum_conflict(error):
+            raise HTTPException(
+                status_code=409,
+                detail="An identical document is already present in the ingested document library",
+            ) from error
+        raise
     except Exception as error:
         session.rollback()
         _raise_workflow_error(error)
