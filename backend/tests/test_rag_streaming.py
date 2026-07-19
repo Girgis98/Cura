@@ -5,7 +5,12 @@ import threading
 from dataclasses import dataclass
 
 import pytest
-from app.providers.base import GenerationEvent, GenerationEventType
+from app.providers.base import (
+    GenerationEvent,
+    GenerationEventType,
+    ProviderError,
+    ProviderErrorCode,
+)
 from app.rag.citations import (
     CitationValidationError,
     assign_source_ids,
@@ -13,7 +18,7 @@ from app.rag.citations import (
 )
 from app.rag.streaming import CitationBoundedSentenceGate, IncrementalAnswerExtractor
 from app.rag.types import GroundedAnswer, RetrievedChunk
-from app.rag.workflow import _collect_generation
+from app.rag.workflow import _collect_generation, _decompose_retrieval_queries
 
 
 def _chunk(identifier: str) -> RetrievedChunk:
@@ -104,6 +109,48 @@ class _DelayedAdapter:
         await self.release.wait()
         yield GenerationEvent(GenerationEventType.TOKEN_DELTA, delta='","citations":["S1"]}')
         yield GenerationEvent(GenerationEventType.COMPLETED, actual_model="test-model")
+
+
+class _PlannerAdapter:
+    async def stream_chat(self, **_: object):  # type: ignore[no-untyped-def]
+        yield GenerationEvent(
+            GenerationEventType.TOKEN_DELTA,
+            delta='{"queries":["diabetes symptoms","diabetes diagnostic thresholds"]}',
+        )
+        yield GenerationEvent(GenerationEventType.COMPLETED, actual_model="test-model")
+
+
+class _UnavailablePlannerAdapter:
+    async def stream_chat(self, **_: object):  # type: ignore[no-untyped-def]
+        raise ProviderError(ProviderErrorCode.PROVIDER_UNAVAILABLE, "unavailable")
+        yield GenerationEvent(GenerationEventType.COMPLETED)  # pragma: no cover
+
+
+@pytest.mark.asyncio()
+async def test_query_decomposition_returns_bounded_queries_and_fallbacks_safely() -> None:
+    planned = await _decompose_retrieval_queries(
+        adapter=_PlannerAdapter(),
+        profile=_GenerationProfile(),  # type: ignore[arg-type]
+        provider="test",
+        original_user_content="Tell me about diabetes",
+        retrieval_query="Tell me about diabetes",
+        recent_context=[],
+    )
+    assert planned == [
+        "diabetes symptoms",
+        "diabetes diagnostic thresholds",
+        "Tell me about diabetes",
+    ]
+
+    fallback = await _decompose_retrieval_queries(
+        adapter=_UnavailablePlannerAdapter(),
+        profile=_GenerationProfile(),  # type: ignore[arg-type]
+        provider="test",
+        original_user_content="Tell me about diabetes",
+        retrieval_query="diabetes overview",
+        recent_context=[],
+    )
+    assert fallback == ["diabetes overview"]
 
 
 @pytest.mark.asyncio()

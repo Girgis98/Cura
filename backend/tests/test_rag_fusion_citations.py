@@ -14,7 +14,7 @@ from app.rag.evidence import (
     soften_tentative_answer,
 )
 from app.rag.fusion import deduplicate_candidates, reciprocal_rank_fusion
-from app.rag.retrieval import hybrid_retrieve_with_diagnostics
+from app.rag.retrieval import hybrid_retrieve_with_diagnostics, merge_hybrid_results
 from app.rag.types import GroundedAnswer, RetrievedChunk
 from app.rag.workflow import (
     MAX_PROMPT_EVIDENCE_SOURCES,
@@ -59,6 +59,26 @@ def test_rrf_rewards_chunks_supported_by_dense_and_lexical_retrieval() -> None:
     assert second.dense_rank == 2
     assert second.lexical_rank == 1
     assert fused[-1].chunk_id in {"C", "D"}
+
+
+def test_multi_query_merge_sums_rrf_support_and_deduplicates_chunks() -> None:
+    first_query = reciprocal_rank_fusion(
+        [_chunk("shared"), _chunk("first-only", section="First")],
+        [_chunk("shared"), _chunk("first-only", section="First")],
+    )
+    second_query = reciprocal_rank_fusion(
+        [_chunk("shared"), _chunk("second-only", section="Second")],
+        [_chunk("shared"), _chunk("second-only", section="Second")],
+    )
+
+    merged = merge_hybrid_results([first_query, second_query], limit=3)
+
+    assert [candidate.chunk_id for candidate in merged] == [
+        "shared",
+        "first-only",
+        "second-only",
+    ]
+    assert merged[0].rrf_score > merged[1].rrf_score
 
 
 def test_hybrid_diagnostics_preserve_dense_lexical_and_fused_candidate_lists(

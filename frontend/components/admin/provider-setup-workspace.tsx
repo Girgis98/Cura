@@ -1,6 +1,6 @@
 "use client";
 
-import { FormEvent, useCallback, useEffect, useMemo, useState } from "react";
+import { FormEvent, useCallback, useEffect, useMemo, useRef, useState } from "react";
 import {
   Activity,
   ArrowRight,
@@ -205,6 +205,7 @@ export function ProviderSetupWorkspace() {
   const [working, setWorking] = useState<string | null>(null);
   const [error, setError] = useState<string | null>(null);
   const [notice, setNotice] = useState<string | null>(null);
+  const connectionSelectionRequest = useRef(0);
 
   const accessToken = session?.accessToken;
   const selectedProvider = useMemo(
@@ -224,14 +225,27 @@ export function ProviderSetupWorkspace() {
     () => models.filter((model) => model.status === "validated").length,
     [models]
   );
-  const configuredRoleCount = providerRoles.filter((role) => Boolean(runtimeProfileIds[role])).length;
+  const configuredRequiredRoleCount = (["generation", "embeddings"] as const).filter(
+    (role) => Boolean(runtimeProfileIds[role])
+  ).length;
+  const configuredOptionalRoleCount = (["reranking", "safety_classifier"] as const).filter(
+    (role) => Boolean(runtimeProfileIds[role])
+  ).length;
   const latestEmbeddingIndex = embeddingIndexes[0] ?? null;
+  const selectingConnection = selectedConnection !== null && working === `select-${selectedConnection.id}`;
   const readinessSteps = [
+    {
+      label: "Data boundary",
+      detail: `${titleize(draft.deployment_mode)} deployment selected`,
+      href: "#data-boundary",
+      complete: Boolean(draft.deployment_mode)
+    },
     {
       label: "Connection",
       detail: selectedConnection
         ? `${selectedConnection.name} · ${titleize(selectedConnection.status)}`
         : "Select or save a provider connection",
+      href: "#provider-connection",
       complete: Boolean(selectedConnection && selectedConnection.status === "valid")
     },
     {
@@ -239,18 +253,21 @@ export function ProviderSetupWorkspace() {
       detail: selectedConnection
         ? `${validatedModelCount} validated model${validatedModelCount === 1 ? "" : "s"}`
         : "Discover models after saving a connection",
+      href: "#model-discovery",
       complete: validatedModelCount > 0
     },
     {
       label: "Roles",
-      detail: `${configuredRoleCount}/4 runtime role${configuredRoleCount === 1 ? "" : "s"} assigned`,
-      complete: Boolean(runtimeProfileIds.generation && runtimeProfileIds.embeddings)
+      detail: `${configuredRequiredRoleCount}/2 required · ${configuredOptionalRoleCount} optional configured`,
+      href: "#model-profiles",
+      complete: configuredRequiredRoleCount === 2
     },
     {
       label: "Runtime",
       detail: currentConfig
         ? `Version ${currentConfig.version} is serving new requests`
         : "Validate and activate when the roles are ready",
+      href: "#runtime-configuration",
       complete: Boolean(currentConfig)
     }
   ];
@@ -417,8 +434,8 @@ export function ProviderSetupWorkspace() {
       return [
         {
           id: configuredId,
-          name: `Existing profile (${configuredId.slice(0, 8)}…)`,
-          is_enabled: true,
+          name: `Missing profile (${configuredId.slice(0, 8)}…)`,
+          is_enabled: false,
         },
         ...choices
       ];
@@ -455,24 +472,91 @@ export function ProviderSetupWorkspace() {
     }
   }
 
-  async function selectConnection(connection: ProviderConnection) {
+  const selectConnection = useCallback(async (connection: ProviderConnection, options?: { announce?: boolean }) => {
     if (!accessToken) {
       return;
     }
+    const announce = options?.announce ?? true;
+    const requestId = connectionSelectionRequest.current + 1;
+    connectionSelectionRequest.current = requestId;
+    setWorking(`select-${connection.id}`);
     setSelectedConnection(connection);
     setModels([]);
     setProfileModelId("");
     setError(null);
+    if (announce) {
+      setNotice(null);
+    }
     try {
       const response = await apiRequest<ProviderModelsResponse>(
         `/provider-connections/${connection.id}/models`,
         { accessToken }
       );
+      if (connectionSelectionRequest.current !== requestId) {
+        return;
+      }
       setModels(response.items);
+      if (announce) {
+        setNotice(`${connection.name} is selected. Discover or validate models for this connection.`);
+      }
     } catch (requestError) {
-      setError(isApiError(requestError) ? requestError.message : "Unable to load provider models.");
+      if (connectionSelectionRequest.current === requestId) {
+        setError(isApiError(requestError) ? requestError.message : "Unable to load provider models.");
+      }
+    } finally {
+      if (connectionSelectionRequest.current === requestId) {
+        setWorking(null);
+      }
     }
-  }
+  }, [accessToken]);
+
+  useEffect(() => {
+    if (loading || !accessToken || selectedConnection || connections.length === 0) {
+      return;
+    }
+    const preferredProfileId =
+      runtimeProfileIds.generation || runtimeProfileIds.embeddings || runtimeProfileIds.reranking;
+    const preferredProfile = profiles.find((profile) => profile.id === preferredProfileId);
+    const preferredConnection = preferredProfile
+      ? connections.find((connection) => connection.id === preferredProfile.provider_connection_id)
+      : null;
+    void selectConnection(preferredConnection ?? connections[0], { announce: false });
+  }, [
+    accessToken,
+    connections,
+    profiles,
+    runtimeProfileIds.embeddings,
+    runtimeProfileIds.generation,
+    runtimeProfileIds.reranking,
+    selectConnection,
+    selectedConnection,
+    loading
+  ]);
+
+  useEffect(() => {
+    if (profiles.length === 0) {
+      return;
+    }
+    setRuntimeProfileIds((current) => {
+      let changed = false;
+      const next = { ...current };
+      for (const role of ["reranking", "safety_classifier"] as const) {
+        const profileId = next[role];
+        if (!profileId) {
+          continue;
+        }
+        const profile = profiles.find((item) => item.id === profileId);
+        if (!profile || !profile.is_enabled) {
+          next[role] = "";
+          changed = true;
+        }
+      }
+      if (changed) {
+        setValidation(null);
+      }
+      return changed ? next : current;
+    });
+  }, [profiles]);
 
   function connectionPayload() {
     if (!selectedProvider) {
@@ -561,8 +645,8 @@ export function ProviderSetupWorkspace() {
       setConnections((current) => [...current, response.connection].sort((left, right) => left.name.localeCompare(right.name)));
       setSelectedConnection(response.connection);
       setDraft(freshDraft(response.connection.deployment_mode));
+      await selectConnection(response.connection, { announce: false });
       setNotice("Provider connection saved. Discover models before creating a model profile.");
-      await selectConnection(response.connection);
     } catch (requestError) {
       setError(isApiError(requestError) ? requestError.message : "Unable to save the provider connection.");
     } finally {
@@ -905,21 +989,21 @@ export function ProviderSetupWorkspace() {
             {currentConfig ? `Serving v${currentConfig.version}` : "Setup required"}
           </StatusBadge>
         </div>
-        <h1 className="cura-title mt-2">Configure generation and retrieval roles</h1>
+        <h1 className="cura-title mt-2">Set up Cura’s AI runtime</h1>
         <p className="cura-lede mt-3">
-          Choose how Cura should run, then move from connection to validated models,
-          role assignment, and an immutable runtime release. Secrets are sent only to
-          the backend and are never shown again after submission.
+          Choose where data should run, connect the model services you need, then release
+          one validated configuration. Work left incomplete stays a draft; patient traffic
+          continues using the current version until you activate a new one.
         </p>
       </div>
 
       <div className="grid gap-4 xl:grid-cols-[minmax(0,1.45fr)_minmax(19rem,0.75fr)]">
-        <Card className="overflow-hidden border-teal/25 bg-gradient-to-br from-teal/10 via-surface to-surface">
+        <Card id="data-boundary" className="overflow-hidden border-teal/25 bg-gradient-to-br from-teal/10 via-surface to-surface">
           <CardContent className="p-5 sm:p-6">
             <div className="flex flex-wrap items-start justify-between gap-4">
               <div className="max-w-2xl">
-                <p className="cura-eyebrow">Start with an operating model</p>
-                <h2 className="mt-1 text-xl font-bold text-ink">Where should patient data go?</h2>
+                <p className="cura-eyebrow">Step 1 · Data boundary</p>
+                <h2 className="mt-1 text-xl font-bold text-ink">Choose where patient data runs</h2>
                 <p className="mt-2 text-sm leading-6 text-ink-muted">
                   This choice filters the provider catalog and sets the privacy conversation.
                   It does not start containers or silently switch providers.
@@ -965,7 +1049,7 @@ export function ProviderSetupWorkspace() {
             <div className="flex items-start justify-between gap-3">
               <div>
                 <p className="cura-eyebrow">Release checklist</p>
-                <h2 className="mt-1 text-xl font-bold text-ink">Ready for patient traffic?</h2>
+                <h2 className="mt-1 text-xl font-bold text-ink">What is ready now?</h2>
               </div>
               <ServerCog className="h-6 w-6 text-teal" aria-hidden="true" />
             </div>
@@ -973,12 +1057,7 @@ export function ProviderSetupWorkspace() {
               {readinessSteps.map((step, index) => (
                 <a
                   key={step.label}
-                  href={[
-                    "#provider-connection",
-                    "#model-discovery",
-                    "#model-profiles",
-                    "#runtime-configuration"
-                  ][index]}
+                  href={step.href}
                   className="flex items-center gap-3 rounded-lg px-2 py-2 transition hover:bg-mist"
                 >
                   {step.complete ? (
@@ -1034,8 +1113,9 @@ export function ProviderSetupWorkspace() {
         <div className="space-y-6">
           <Card id="provider-connection">
             <CardHeader>
-              <p className="cura-eyebrow">1–4. Connection</p>
-              <h2 className="text-lg font-bold">Deployment and credentials</h2>
+              <p className="cura-eyebrow">Step 2 · Connection</p>
+              <h2 className="text-lg font-bold">Add a provider connection</h2>
+              <p className="mt-1 text-sm text-ink-muted">This form creates a new service connection. Select an existing service below to manage its models.</p>
             </CardHeader>
             <CardContent>
               {loading ? <p className="text-sm text-ink-muted">Loading provider catalog…</p> : null}
@@ -1138,7 +1218,7 @@ export function ProviderSetupWorkspace() {
                   <div className="grid gap-2 sm:grid-cols-2">
                     <Button type="button" variant="secondary" onClick={() => void testConnection()} disabled={working !== null}>
                       <FlaskConical className="mr-2 h-4 w-4" aria-hidden="true" />
-                      Test
+                      Test connection
                     </Button>
                     <Button type="submit" disabled={working !== null}>
                       <Plus className="mr-2 h-4 w-4" aria-hidden="true" />
@@ -1150,18 +1230,24 @@ export function ProviderSetupWorkspace() {
             </CardContent>
           </Card>
 
-          <Card id="embedding-migration">
-            <CardHeader>
-              <div className="flex flex-wrap items-center justify-between gap-3">
-                <div>
-                  <p className="cura-eyebrow">Embedding index migration</p>
-                  <h2 className="text-lg font-bold">Build, inspect, and activate</h2>
+          <details id="embedding-migration" className="group">
+            <summary className="flex cursor-pointer list-none items-center justify-between gap-3 rounded-xl border border-line/20 bg-surface/80 px-5 py-4 [&::-webkit-details-marker]:hidden">
+              <span>
+                <span className="block cura-eyebrow">Advanced · Embedding index</span>
+                <span className="mt-1 block text-lg font-bold text-ink">Build, inspect, and activate</span>
+                <span className="mt-1 block text-sm text-ink-muted">Re-index only when changing the embedding model or dimensions.</span>
+              </span>
+              <span className="text-xs text-ink-muted transition group-open:rotate-180">⌄</span>
+            </summary>
+            <Card className="mt-3">
+              <CardHeader>
+                <div className="flex flex-wrap items-center justify-between gap-3">
+                  <p className="text-sm font-semibold text-ink">Index versions</p>
+                  <Button type="button" size="small" variant="ghost" onClick={() => void loadEmbeddingIndexes()} disabled={working !== null}>
+                    <RefreshCw className="mr-1 h-3.5 w-3.5" aria-hidden="true" /> Refresh
+                  </Button>
                 </div>
-                <Button type="button" size="small" variant="ghost" onClick={() => void loadEmbeddingIndexes()} disabled={working !== null}>
-                  <RefreshCw className="mr-1 h-3.5 w-3.5" aria-hidden="true" /> Refresh
-                </Button>
-              </div>
-            </CardHeader>
+              </CardHeader>
             <CardContent className="space-y-4">
               <p className="text-sm leading-6 text-ink-muted">
                 Changing an embedding model creates a new index version. It must finish building and pass integrity checks before activation; active retrieval is never mixed with the candidate vectors.
@@ -1193,21 +1279,32 @@ export function ProviderSetupWorkspace() {
                 ))}
               </div>
             </CardContent>
-          </Card>
+            </Card>
+          </details>
 
           <Card id="provider-inventory">
             <CardHeader>
               <p className="cura-eyebrow">Saved connections</p>
-              <h2 className="text-lg font-bold">Provider inventory</h2>
+              <h2 className="text-lg font-bold">Your model services</h2>
+              <p className="mt-1 text-sm text-ink-muted">Select one to load its models and assign roles.</p>
             </CardHeader>
             <CardContent className="space-y-2">
               {connections.length === 0 ? <p className="text-sm text-ink-muted">No provider connections are saved.</p> : null}
               {connections.map((connection) => (
                 <div key={connection.id} className={cn("rounded-lg border p-3", selectedConnection?.id === connection.id ? "border-teal bg-teal/5" : "border-line/20")}>
-                  <button type="button" className="w-full text-left" onClick={() => void selectConnection(connection)}>
+                  <button
+                    type="button"
+                    className="w-full text-left"
+                    aria-pressed={selectedConnection?.id === connection.id}
+                    onClick={() => void selectConnection(connection)}
+                    disabled={working !== null}
+                  >
                     <div className="flex flex-wrap items-center justify-between gap-2">
                       <p className="font-semibold text-ink">{connection.name}</p>
-                      <StatusBadge tone={connectionTone(connection.status)}>{connection.status}</StatusBadge>
+                      <div className="flex items-center gap-2">
+                        {selectedConnection?.id === connection.id ? <StatusBadge tone="info">selected</StatusBadge> : null}
+                        <StatusBadge tone={connectionTone(connection.status)}>{connection.status}</StatusBadge>
+                      </div>
                     </div>
                     <p className="mt-1 text-xs text-ink-muted">{connection.provider_type} · {connection.deployment_mode}</p>
                     <p className="mt-1 text-xs text-ink-soft">Secret {connection.secret_hint ?? "not configured"}</p>
@@ -1228,15 +1325,30 @@ export function ProviderSetupWorkspace() {
             <CardHeader>
               <div className="flex flex-wrap items-center justify-between gap-3">
                 <div>
-                  <p className="cura-eyebrow">5–7. Models</p>
-                  <h2 className="text-lg font-bold">Discover and validate capabilities</h2>
+                    <p className="cura-eyebrow">Step 3 · Models</p>
+                    <h2 className="text-lg font-bold">Find and validate models</h2>
                 </div>
-                <Button type="button" variant="secondary" onClick={() => void discoverModels()} disabled={!selectedConnection || working !== null}>
-                  <RefreshCw className="mr-2 h-4 w-4" aria-hidden="true" /> Discover models
-                </Button>
+                {selectedConnection ? <StatusBadge tone={selectingConnection ? "warning" : "info"}>{selectingConnection ? "Loading models" : "Connection selected"}</StatusBadge> : <StatusBadge tone="warning">Select a connection</StatusBadge>}
               </div>
             </CardHeader>
             <CardContent className="space-y-3">
+              {selectedConnection ? (
+                <div className="flex flex-wrap items-center justify-between gap-3 rounded-xl border border-teal/25 bg-teal/5 p-4">
+                  <div className="min-w-0">
+                    <p className="text-xs font-semibold uppercase tracking-wide text-teal">Selected connection</p>
+                    <p className="mt-1 truncate text-sm font-bold text-ink">{selectedConnection.name}</p>
+                    <p className="mt-1 text-xs text-ink-muted">{titleize(selectedConnection.provider_type)} · {titleize(selectedConnection.deployment_mode)} · {titleize(selectedConnection.status)}</p>
+                  </div>
+                  <Button type="button" size="small" variant="secondary" onClick={() => void discoverModels()} disabled={working !== null}>
+                    <RefreshCw className="mr-1.5 h-3.5 w-3.5" aria-hidden="true" />
+                    {selectingConnection ? "Loading saved models…" : working === "discover" ? "Discovering…" : "Discover on this connection"}
+                  </Button>
+                </div>
+              ) : (
+                <div className="rounded-xl border border-amber-500/30 bg-amber-500/10 p-4 text-sm text-ink-muted">
+                  Select a saved connection in <a className="font-semibold text-teal underline" href="#provider-inventory">Your model services</a> to load and validate its models.
+                </div>
+              )}
               <div className="rounded-xl border border-teal/20 bg-teal/5 p-4">
                 <div className="flex flex-wrap items-start justify-between gap-3">
                   <div>
@@ -1344,7 +1456,6 @@ export function ProviderSetupWorkspace() {
                   </div>
                 ) : null}
               </div>
-              {!selectedConnection ? <p className="text-sm text-ink-muted">Use the search above to find a model candidate, or save a connection before running detailed discovery and validation.</p> : null}
               {selectedConnection?.provider_type === "ollama" ? (
                 <div className="rounded-lg border border-teal/20 bg-teal/5 p-3">
                   <p className="text-sm font-semibold text-ink">Pull a local Ollama model</p>
@@ -1399,8 +1510,8 @@ export function ProviderSetupWorkspace() {
 
           <Card id="model-profiles">
             <CardHeader>
-              <p className="cura-eyebrow">8–9. Model roles</p>
-              <h2 className="text-lg font-bold">Assign each runtime role separately</h2>
+                  <p className="cura-eyebrow">Step 4 · Roles</p>
+                  <h2 className="text-lg font-bold">Assign runtime roles</h2>
               <p className="mt-1 text-sm text-ink-muted">
                 Each role becomes its own persisted profile. Select a different saved connection in
                 the inventory when generation, embeddings, and reranking use different providers.
@@ -1503,8 +1614,8 @@ export function ProviderSetupWorkspace() {
 
           <Card id="runtime-configuration">
             <CardHeader>
-              <p className="cura-eyebrow">10–12. Runtime configuration</p>
-              <h2 className="text-lg font-bold">Validate, review privacy, and activate</h2>
+              <p className="cura-eyebrow">Step 5 · Release</p>
+              <h2 className="text-lg font-bold">Validate and activate</h2>
             </CardHeader>
             <CardContent className="space-y-5">
               <div className="grid gap-4 md:grid-cols-2">
@@ -1564,12 +1675,17 @@ export function ProviderSetupWorkspace() {
             </CardContent>
           </Card>
 
-          <Card id="configuration-history">
-            <CardHeader>
-              <p className="cura-eyebrow">Configuration history</p>
-              <h2 className="text-lg font-bold">Rollback only to validated versions</h2>
-            </CardHeader>
-            <CardContent className="space-y-3">
+          <details id="configuration-history" className="group">
+            <summary className="flex cursor-pointer list-none items-center justify-between gap-3 rounded-xl border border-line/20 bg-surface/80 px-5 py-4 [&::-webkit-details-marker]:hidden">
+              <span>
+                <span className="block cura-eyebrow">Advanced · Configuration history</span>
+                <span className="mt-1 block text-lg font-bold text-ink">Rollback a validated release</span>
+                <span className="mt-1 block text-sm text-ink-muted">Older immutable versions remain available for recovery.</span>
+              </span>
+              <span className="text-xs text-ink-muted transition group-open:rotate-180">⌄</span>
+            </summary>
+            <Card className="mt-3">
+              <CardContent className="space-y-3">
               {history.length === 0 ? <p className="text-sm text-ink-muted">No configuration versions have been activated.</p> : null}
               {history.map((configuration) => (
                 <div key={configuration.id} className="flex flex-wrap items-center justify-between gap-3 rounded-lg border border-line/20 p-3 text-sm">
@@ -1582,8 +1698,9 @@ export function ProviderSetupWorkspace() {
                   </Button>
                 </div>
               ))}
-            </CardContent>
-          </Card>
+              </CardContent>
+            </Card>
+          </details>
         </div>
       </div>
     </div>

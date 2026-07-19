@@ -65,6 +65,7 @@ SAFE_STAGE_ATTRIBUTE_KEYS = frozenset(
         "cura.policy_result",
         "cura.prompt_version",
         "cura.provider",
+        "cura.query_count",
         "cura.reranking_skipped",
         "cura.requested_model",
         "cura.retry_count",

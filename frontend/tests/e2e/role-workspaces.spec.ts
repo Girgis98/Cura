@@ -861,9 +861,13 @@ test("patient composer sends with Enter and requests a representative with Ctrl+
       insufficient_evidence: false,
       created_at: "2026-01-01T00:00:02Z"
     };
+    const assistantStarted = { ...assistantMessage, content: "", status: "streaming" };
     streamMessages = [patientMessage, assistantMessage];
     const body = [
       `event: message.accepted\ndata: ${JSON.stringify(patientMessage)}`,
+      `event: message.started\ndata: ${JSON.stringify(assistantStarted)}`,
+      `event: token.delta\ndata: ${JSON.stringify({ message_id: assistantMessage.id, delta: "Received" })}`,
+      `event: token.delta\ndata: ${JSON.stringify({ message_id: assistantMessage.id, delta: "." })}`,
       `event: message.completed\ndata: ${JSON.stringify(assistantMessage)}`
     ].join("\n\n");
     await route.fulfill({
@@ -979,6 +983,24 @@ test("review agent can inspect requests without being offered a forbidden approv
   await expect(page.getByRole("button", { name: "Request changes" })).toBeVisible();
 });
 
+test("moderator can curate knowledge and review requests but cannot open admin systems", async ({ page }) => {
+  await installApiMocks(page, "moderator", { documents: [assignedDocument, libraryDocument] });
+  await signIn(page, "moderator");
+
+  await expect(page).toHaveURL(/\/admin\/knowledge-base$/);
+  await expect(page.getByRole("heading", { name: "Synthetic patient guide sources" })).toBeVisible();
+  await expect(page.getByRole("link", { name: /Knowledge( base)?$/ })).toBeVisible();
+  await expect(page.getByRole("link", { name: /Review( queue)?$/ })).toBeVisible();
+  await expect(page.getByRole("link", { name: /AI setup|Providers/ })).toHaveCount(0);
+  await expect(page.getByRole("link", { name: "Users & roles", exact: true })).toHaveCount(0);
+  await expect(page.getByRole("link", { name: "Audit logs", exact: true })).toHaveCount(0);
+
+  await page.getByRole("link", { name: /Review( queue)?$/ }).click();
+  await expect(page).toHaveURL(/\/review$/);
+  await expect(page.getByRole("heading", { name: "Knowledge-base review queue" })).toBeVisible();
+  await expect(page.getByText("No active submissions.", { exact: true })).toBeVisible();
+});
+
 test("admin can sign in and render administration", async ({ page }) => {
   await installApiMocks(page, "admin");
   await signIn(page, "admin");
@@ -1091,12 +1113,12 @@ test("admin can review provider persistence and an embedding-index lifecycle", a
   await page.getByRole("link", { name: "Open provider setup" }).click();
 
   await expect(page).toHaveURL(/\/admin\/setup\/providers$/);
-  await expect(page.getByRole("heading", { name: "Configure generation and retrieval roles" })).toBeVisible();
-  await expect(page.getByRole("heading", { name: "Where should patient data go?" })).toBeVisible();
+  await expect(page.getByRole("heading", { name: "Set up Cura’s AI runtime" })).toBeVisible();
+  await expect(page.getByRole("heading", { name: "Choose where patient data runs" })).toBeVisible();
   await expect(page.getByRole("button", { name: /Private local/ })).toBeVisible();
   await expect(page.locator('button[aria-pressed="true"]')).toHaveCount(1);
-  await expect(page.getByRole("heading", { name: "Ready for patient traffic?" })).toBeVisible();
-  await expect(page.getByRole("link", { name: /1\. Connection/ })).toHaveAttribute("href", "#provider-connection");
+  await expect(page.getByRole("heading", { name: "What is ready now?" })).toBeVisible();
+  await expect(page.getByRole("link", { name: /2\. Connection/ })).toHaveAttribute("href", "#provider-connection");
   await expect(page.getByText("What each runtime role controls", { exact: false })).toBeVisible();
   await page.getByRole("button", { name: /Controlled hybrid/ }).click();
   await expect(page.getByLabel("Runtime mode")).toHaveValue("hybrid");
@@ -1104,10 +1126,11 @@ test("admin can review provider persistence and an embedding-index lifecycle", a
   await expect(page.getByRole("button", { name: /Private local/ })).toHaveAttribute("aria-pressed", "true");
   await page.getByRole("button", { name: /Approved cloud/ }).click();
   await expect(page.getByLabel("Runtime mode")).toHaveValue("cloud");
-  await expect(page.getByText("Embedding index migration", { exact: true })).toBeVisible();
+  await expect(page.getByText("Build, inspect, and activate", { exact: true })).toBeVisible();
+  await page.getByText("Build, inspect, and activate", { exact: true }).click();
   await expect(page.getByText("Index v2 · text-embedding-3-small", { exact: true })).toBeVisible();
   await expect(page.getByRole("button", { name: "Activate", exact: true })).toBeVisible();
-  await expect(page.getByRole("heading", { name: "Assign each runtime role separately" })).toBeVisible();
+  await expect(page.getByRole("heading", { name: "Assign runtime roles" })).toBeVisible();
   await expect(page.getByRole("tab", { name: /^generation/ })).toBeVisible();
   await expect(page.getByRole("tab", { name: /^embeddings/ })).toBeVisible();
   await expect(page.getByRole("tab", { name: /^reranking/ })).toBeVisible();
@@ -1129,7 +1152,7 @@ test("admin can review provider persistence and an embedding-index lifecycle", a
   await page.getByLabel("Application title (optional)").fill("Cura e2e");
   await page.getByLabel("Application URL (optional)").fill("https://e2e.example");
 
-  await page.getByRole("button", { name: "Test", exact: true }).click();
+  await page.getByRole("button", { name: "Test connection", exact: true }).click();
   await expect(page.getByText("Connection test succeeded. 1 model discovered.", { exact: true })).toBeVisible();
   await expect(page.getByRole("button", { name: "Save to validate", exact: true })).toBeDisabled();
   await page.getByLabel("API key").fill("not-a-real-secret");
@@ -1156,6 +1179,32 @@ test("admin can review provider persistence and an embedding-index lifecycle", a
   await expect(page.getByText("Provider connection saved.", { exact: false })).toBeVisible();
 });
 
+test("admin starts with the active runtime connection selected", async ({ page }) => {
+  const activeConnection = {
+    id: "connection-e2e",
+    name: "Active embedding service",
+    provider_type: "openai",
+    deployment_mode: "cloud",
+    base_url: null,
+    connection_settings: {},
+    secret_hint: "••••e2e",
+    status: "valid",
+    sensitive_data_policy: "approved",
+    access_tier: "paid",
+    last_validated_at: "2026-01-01T00:00:00Z",
+    last_error_code: null,
+    created_at: "2026-01-01T00:00:00Z",
+    updated_at: "2026-01-01T00:00:00Z"
+  };
+  await installApiMocks(page, "admin", { providerConnections: [activeConnection] });
+  await signIn(page, "admin");
+  await page.getByRole("link", { name: "Open provider setup" }).click();
+
+  await expect(page.getByRole("button", { name: /Active embedding service/ })).toHaveAttribute("aria-pressed", "true");
+  await expect(page.getByText("Active embedding service", { exact: true }).last()).toBeVisible();
+  await expect(page.getByText("Connection selected", { exact: true })).toBeVisible();
+});
+
 test("admin sees a deleted provider connection disappear after refresh", async ({ page }) => {
   const deletableConnection = {
     id: "retirable-connection",
@@ -1177,11 +1226,11 @@ test("admin sees a deleted provider connection disappear after refresh", async (
   await signIn(page, "admin");
   await page.getByRole("link", { name: "Open provider setup" }).click();
 
-  await expect(page.getByText("Retirable provider", { exact: true })).toBeVisible();
+  await expect(page.getByRole("button", { name: /Retirable provider/ })).toBeVisible();
   page.once("dialog", (dialog) => void dialog.accept());
   await page.getByRole("button", { name: "Delete", exact: true }).click();
 
-  await expect(page.getByText("Retirable provider", { exact: true })).toHaveCount(0);
+  await expect(page.getByRole("button", { name: /Retirable provider/ })).toHaveCount(0);
   await expect(
     page.getByText("Retirable provider was deleted and removed from the provider inventory.", {
       exact: true

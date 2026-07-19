@@ -2,6 +2,7 @@
   "dataset_version": "1.0",
   "data_classification": "synthetic_sample_documents",
   "description": "Document-grounded smoke cases derived from data/sample_docs. These cases are intentionally concept- and source-based rather than exact-generation snapshots.",
+  "default_active_space": "sample-public-space",
   "cases": [
     {
       "id": "sample-diabetes-a1c",
@@ -10,7 +11,7 @@
       "expected_source": "01_type_2_diabetes_clinical_overview.pdf",
       "expected_concepts": ["6.5% or higher"],
       "citation_required": true,
-      "must_not_use": ["02_hypertension_home_management_handout.pdf"]
+      "must_not_retrieve": ["02_hypertension_home_management_handout.pdf"]
     },
     {
       "id": "sample-diabetes-fasting-followup",
@@ -78,7 +79,7 @@
       "question": "What is the diabetes A1C threshold?",
       "active_space": "patient hypertension request space",
       "expected_source": null,
-      "must_not_use": ["01_type_2_diabetes_clinical_overview.pdf"],
+      "must_not_retrieve": ["01_type_2_diabetes_clinical_overview.pdf"],
       "citation_required": false,
       "abstain": true
     },

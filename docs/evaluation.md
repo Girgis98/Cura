@@ -16,6 +16,14 @@ The committed evaluation corpus is deliberately synthetic. It contains no patien
 
 The matching Markdown files under `evaluation/knowledge_base/` are the only documents needed for the answerable retrieval cases. They intentionally describe fictional Cura guidance rather than medical facts.
 
+The local PDF smoke corpus is described by
+[`sample_corpus_questions.json`](../evaluation/sample_corpus_questions.json). It records
+expected concepts, source filenames, a default active space, citation
+expectations, unsupported outcomes, and documents that must not be retrieved.
+When `data/sample_docs/` is present, the backend asset tests run the real PDF
+parser against all five files and verify page-level provenance. The PDF files
+are intentionally local fixtures rather than committed runtime data.
+
 ## Validate the fixtures
 
 Run this from the repository root:

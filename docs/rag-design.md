@@ -28,8 +28,9 @@ For a knowledge question, the workflow performs:
 ```text
 deterministic safety pre-check
   -> compact contextual rewrite
-  -> pgvector dense retrieval + PostgreSQL lexical FTS
-  -> reciprocal rank fusion
+  -> bounded LLM query decomposition (semantic + exact search phrases)
+  -> pgvector dense retrieval + PostgreSQL lexical FTS for each phrase
+  -> per-query reciprocal rank fusion and summed multi-query RRF
   -> checksum/fuzzy/section-aware deduplication
   -> optional reranking when configured
   -> bounded, untrusted evidence prompt
@@ -45,14 +46,27 @@ RRF(d) = sum(1 / (k + rank_i(d)))
 
 The default starting constant is 60. Exact lexical matches remain valuable for rare terminology, names, codes, and numerical details. Reranking is optional: its outage preserves the RRF ordering and records that it was skipped.
 
-The chat path requests up to 20 dense and 20 lexical candidates, fuses and
-deduplicates them to at most 15 candidates, and then optionally reranks that
-set. The generation prompt receives at most 6 validated source chunks. Its
+The chat path first asks the configured generation model for 1–6 short search
+phrases. The planner receives no retrieved evidence and is not authoritative;
+malformed output or a provider failure falls back to the deterministic
+contextual rewrite. Each phrase requests up to 20 dense and 20 lexical
+candidates, fuses them with RRF, and the resulting lists are merged by summed
+RRF score before checksum/fuzzy/section-aware deduplication. At most 15 merged
+candidates are optionally reranked. The final generation prompt receives at most 6 validated source chunks. Its
 configured budget is clamped to a minimum of 3 whenever at least three usable
 chunks exist; if retrieval produces only one or two usable chunks, only those
 real chunks are supplied. No placeholder evidence is created to meet the
 minimum. The `retrieval.completed` event reports both the ranked candidate
-count and the final `context_source_count` supplied to the model.
+count, the planner `query_count`, and the final `context_source_count` supplied
+to the model. The final answer prompt still receives the original user
+question, bounded conversation history, and summary; decomposed phrases are
+used only for retrieval.
+
+Provider token streams are parsed as structured JSON server-side. To keep raw
+JSON and uncited claims out of the browser, the backend releases only complete
+citation-bounded answer sentences while generation is in progress. The web
+client yields between SSE frames so each released sentence can be painted
+immediately instead of React batching the entire stream into one update.
 
 Every chat retrieval scope contains the conversation's one persisted
 knowledge-base ID. PostgreSQL joins the space record and admits only published

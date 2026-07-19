@@ -1,8 +1,9 @@
 from __future__ import annotations
 
 import re
+from collections import defaultdict
 from collections.abc import Mapping
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from typing import Any, cast
 
 from sqlalchemy import bindparam, select, text
@@ -47,6 +48,39 @@ class HybridRetrievalDiagnostics:
     dense: list[RetrievedChunk]
     lexical: list[RetrievedChunk]
     fused: list[RetrievedChunk]
+
+
+def merge_hybrid_results(
+    result_sets: list[list[RetrievedChunk]],
+    *,
+    limit: int = 15,
+    rrf_k: int = 60,
+) -> list[RetrievedChunk]:
+    """Merge per-query hybrid results by summed RRF score.
+
+    Each list is already the dense/lexical fusion for one independently
+    planned query. A chunk supported by several query formulations therefore
+    accumulates evidence instead of being counted only once. Exact and near
+    duplicates are removed after scoring so the final context remains diverse.
+    """
+
+    if limit < 1 or rrf_k < 1:
+        return []
+    candidates: dict[str, RetrievedChunk] = {}
+    scores: defaultdict[str, float] = defaultdict(float)
+    for results in result_sets:
+        for rank, candidate in enumerate(results, start=1):
+            candidates.setdefault(candidate.chunk_id, candidate)
+            contribution = candidate.rrf_score or (1 / (rrf_k + rank))
+            scores[candidate.chunk_id] += contribution
+    ranked = sorted(
+        (
+            replace(candidate, rrf_score=scores[chunk_id])
+            for chunk_id, candidate in candidates.items()
+        ),
+        key=lambda candidate: (-candidate.rrf_score, candidate.chunk_id),
+    )
+    return deduplicate_candidates(ranked, limit=limit)
 
 
 def get_active_embedding_index(session: Session) -> EmbeddingIndex | None:

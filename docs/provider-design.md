@@ -54,8 +54,8 @@ The provider setup flow is: choose deployment mode and provider; test credential
 ### Administrator screen use cases
 
 `/admin/setup/providers` is an operational release workspace, not a generic
-provider form. The screen maps the administrator's decisions to four visible
-stages:
+provider form. The screen maps the administrator's decisions to five visible
+steps, with index migration and rollback kept under advanced disclosures:
 
 | Screen area | Administrator decision | Safe end state |
 | --- | --- | --- |
@@ -66,9 +66,14 @@ stages:
 | Runtime | Review privacy acknowledgements, validate, and activate an immutable version. | Only a validated configuration can serve new patient requests; the active version is auditable and rollbackable. |
 | Index migration | Rebuild and inspect a candidate embedding index before activation. | Existing retrieval continues using the active index until the candidate passes integrity/readiness checks. |
 
-The release checklist at the top of the screen links directly to each stage
+The release checklist at the top of the screen links directly to each step
 and reports the live readiness state (valid connection, validated models,
-required roles, active runtime, and latest embedding index). This gives an
+required roles, active runtime, and latest embedding index). When an active
+configuration exists, the page automatically selects the connection used by
+its generation, embeddings, or reranking profile; otherwise it selects the
+first visible connection. The selection is intentionally quiet while saved
+models load, then the model panel shows the selected service and a single
+explicit discovery action. This gives an
 administrator a recovery path after a failed test or a browser refresh rather
 than requiring them to remember which panel to revisit. The role explainer is
 intentionally available in the same screen so a non-ML administrator can

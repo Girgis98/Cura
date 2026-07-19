@@ -275,6 +275,16 @@ function asStreamCitation(value: unknown): Citation | null {
   };
 }
 
+function yieldToBrowser(): Promise<void> {
+  return new Promise((resolve) => {
+    if (typeof window !== "undefined" && typeof window.requestAnimationFrame === "function") {
+      window.requestAnimationFrame(() => resolve());
+      return;
+    }
+    globalThis.setTimeout(resolve, 0);
+  });
+}
+
 function updateConversationFromHandoff(
   conversation: Conversation | null,
   value: unknown
@@ -776,6 +786,10 @@ export function ChatWorkspace() {
             activeAssistantMessageId = id;
             setStreamingMessageId(id);
             appendToken(activeConversation.id, id, token.delta);
+            // A provider can deliver several SSE frames in one network read.
+            // Yield once per frame so React paints the partial answer instead
+            // of batching the whole response into a single final render.
+            await yieldToBrowser();
           }
           continue;
         }

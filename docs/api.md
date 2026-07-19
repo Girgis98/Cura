@@ -55,6 +55,35 @@ in the LLM prompt), and the enforced context bounds (`context_source_minimum`
 and `context_source_maximum`). The normal prompt bounds are 3–6 when enough
 usable evidence exists; fewer real results are passed through unchanged.
 
+## Minimal evaluator API flow
+
+The following uses the seeded development patient account and illustrates the
+real HTTP contract. Replace the knowledge-base ID with one returned by
+`GET /api/v1/knowledge-bases`.
+
+```bash
+TOKEN=$(curl -s http://localhost:8000/api/v1/auth/login \
+  -H 'content-type: application/json' \
+  -d '{"email":"patient@cura.example.com","password":"demo-password-2026"}' \
+  | jq -r .access_token)
+
+CONVERSATION=$(curl -s http://localhost:8000/api/v1/conversations \
+  -H "authorization: Bearer $TOKEN" \
+  -H 'content-type: application/json' \
+  -d '{"knowledge_base_id":"<published-space-id>"}' \
+  | jq -r .conversation.id)
+
+curl -N -X POST "http://localhost:8000/api/v1/conversations/$CONVERSATION/messages" \
+  -H "authorization: Bearer $TOKEN" \
+  -H 'content-type: application/json' \
+  -d '{"content":"What does the approved guide say about this topic?"}'
+```
+
+The last request is an SSE stream. A client should parse each `event` and its
+JSON `data`; the final `message.completed` event contains the persisted
+assistant message and validated citations. The browser implementation in
+`frontend/lib/sse.ts` is the reference client.
+
 ## Retrieval test diagnostics
 
 Staff can call `POST /retrieval/test` for an authorized knowledge-base space to

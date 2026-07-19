@@ -68,6 +68,20 @@ def test_catalog_contains_full_and_descriptor_provider_scope() -> None:
     assert ProviderRole.RERANKING in DEFAULT_PROVIDER_REGISTRY.get(ProviderType.VLLM).roles
 
 
+def test_local_framework_roles_are_independent_and_not_mislabeled() -> None:
+    """Local Hugging Face can serve all lanes; Infinity is embeddings-only."""
+
+    hugging_face_roles = DEFAULT_PROVIDER_REGISTRY.get(ProviderType.HUGGING_FACE_LOCAL).roles
+    assert {
+        ProviderRole.GENERATION,
+        ProviderRole.EMBEDDINGS,
+        ProviderRole.RERANKING,
+    } <= hugging_face_roles
+    assert DEFAULT_PROVIDER_REGISTRY.get(ProviderType.INFINITY).roles == frozenset(
+        {ProviderRole.EMBEDDINGS}
+    )
+
+
 def test_registry_rejects_duplicates_and_unknown_provider_types() -> None:
     descriptor = ProviderDescriptor(
         provider_type=ProviderType.OPENAI,

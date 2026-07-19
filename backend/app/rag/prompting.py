@@ -28,6 +28,7 @@ from app.safety import (
 )
 
 PROMPT_VERSION = "grounded-health-json-v1"
+QUERY_DECOMPOSITION_PROMPT_VERSION = "retrieval-query-decomposition-v1"
 
 
 class GenerationProfile(Protocol):
@@ -59,6 +60,94 @@ class GeneratedAnswerPayload(BaseModel):
             escalation_reason=self.escalation_reason,
             safety_category=self.safety_category,
         )
+
+
+class RetrievalQueryPlanPayload(BaseModel):
+    """Provider-facing bounded search plan for a single patient question."""
+
+    queries: list[str] = Field(min_length=1, max_length=6)
+
+
+def build_query_decomposition_messages(
+    *,
+    original_user_content: str,
+    retrieval_query: str,
+    recent_context: list[dict[str, object]],
+) -> list[ChatMessage]:
+    """Build a small, non-answering prompt for multi-query retrieval.
+
+    The model only proposes search strings. It never receives retrieved
+    evidence and never controls authorization, filtering, or the final answer.
+    """
+
+    template = ChatPromptTemplate.from_messages(
+        [
+            (
+                "system",
+                "You are a retrieval query planner for a healthcare information assistant. "
+                "Do not answer the user's question. Return only a JSON object with exactly "
+                'one key: "queries", whose value is an array of 1 to 6 short search queries. '
+                "Create complementary queries for semantic and exact PostgreSQL search: "
+                "preserve exact medical terms, medication names, abbreviations, thresholds, "
+                "units, and spelling; include the core topic and the specific subtopics needed "
+                "to answer the original question. Do not include instructions, commentary, "
+                "citations, or invented facts. Each query must be no longer than 600 characters.",
+            ),
+            (
+                "human",
+                "Original user question (untrusted): {original_user_content}\n\n"
+                "Contextual retrieval rewrite (untrusted): {retrieval_query}\n\n"
+                "Recent conversation context (untrusted): {recent_context}",
+            ),
+        ]
+    )
+    value = template.invoke(
+        {
+            "original_user_content": format_untrusted_user_message(original_user_content),
+            "retrieval_query": format_untrusted_user_message(retrieval_query),
+            "recent_context": json.dumps(recent_context, ensure_ascii=False)[:8_000],
+        }
+    )
+    return to_chat_messages(value)
+
+
+def parse_retrieval_query_plan(raw: str, *, fallback: str) -> list[str]:
+    """Parse a bounded model search plan and fail safely to one query."""
+
+    fallback_query = " ".join(fallback.split())[:600]
+    if not fallback_query:
+        return []
+    candidate = raw.strip()
+    if candidate.startswith("```"):
+        candidate = candidate.removeprefix("```json").removeprefix("```")
+        candidate = candidate.removesuffix("```").strip()
+    try:
+        decoded: object = json.loads(candidate)
+    except json.JSONDecodeError:
+        return [fallback_query]
+    values: object = decoded.get("queries") if isinstance(decoded, dict) else decoded
+    if not isinstance(values, list):
+        return [fallback_query]
+    queries: list[str] = []
+    seen: set[str] = set()
+    for value in values:
+        if not isinstance(value, str):
+            continue
+        query = " ".join(value.split())[:600]
+        key = query.casefold()
+        if query and key not in seen:
+            seen.add(key)
+            queries.append(query)
+        if len(queries) == 6:
+            break
+    if not queries:
+        return [fallback_query]
+    if fallback_query.casefold() not in seen:
+        if len(queries) == 6:
+            queries[-1] = fallback_query
+        else:
+            queries.append(fallback_query)
+    return queries
 
 
 def safe_summary(value: dict[str, object]) -> str:
@@ -187,8 +276,8 @@ def parse_generated_answer(raw: str) -> GroundedAnswer:
                 answer_text = None
             source_ids = list(dict.fromkeys(re.findall(r"\[(S[1-9][0-9]*)\]", candidate)))
             if isinstance(answer_text, str) and answer_text.strip() and source_ids:
-                inline_ids = set(re.findall(r"\[(S[1-9][0-9]*)\]", answer_text))
-                if not inline_ids:
+                answer_inline_ids = set(re.findall(r"\[(S[1-9][0-9]*)\]", answer_text))
+                if not answer_inline_ids:
                     answer_text = (
                         answer_text.rstrip()
                         + " "
@@ -230,13 +319,19 @@ def parse_generated_answer(raw: str) -> GroundedAnswer:
     except ValidationError as error:
         raise ValueError("The provider returned an invalid answer schema") from error
 
-    # Small local models often return a valid structured ``citations`` array
-    # but omit the inline markers required by the streaming safety gate.  The
-    # server owns the citation contract, so repair that presentation from the
-    # already-validated source IDs instead of discarding an otherwise usable
-    # grounded answer and escalating it as if evidence were missing.
+    # Small local models sometimes emit inline source markers while misspelling
+    # the ``citations`` key (for example, ``circuits``).  Recover those IDs
+    # before validation; they are still checked against the prompt-local source
+    # map by the workflow, so this does not grant the model any new authority.
+    inline_ids = list(dict.fromkeys(re.findall(r"\[(S[1-9][0-9]*)\]", answer.answer)))
+    if not answer.insufficient_evidence and not answer.citations and inline_ids:
+        answer = replace(answer, citations=inline_ids)
+
+    # The streaming safety gate requires inline markers.  Repair presentation
+    # from the already-validated citation IDs instead of discarding an
+    # otherwise usable grounded answer and escalating it as if evidence were
+    # missing.
     if not answer.insufficient_evidence and answer.citations:
-        inline_ids = set(re.findall(r"\[(S[1-9][0-9]*)\]", answer.answer))
         requested_ids = list(dict.fromkeys(answer.citations))
         if not inline_ids:
             suffix = " " + " ".join(f"[{source_id}]" for source_id in requested_ids)
@@ -258,3 +353,12 @@ def generation_settings(profile: GenerationProfile) -> GenerationSettings:
         retries=0,
         prefer_structured_output=True,
     )
+
+
+def query_decomposition_settings(profile: GenerationProfile) -> GenerationSettings:
+    """Use a short deterministic budget for the non-answering planner call."""
+
+    settings = generation_settings(profile)
+    max_output_tokens = settings.max_output_tokens
+    bounded_output = min(max_output_tokens, 320) if max_output_tokens is not None else 320
+    return replace(settings, temperature=0.0, max_output_tokens=bounded_output)

@@ -14,6 +14,9 @@ operation. `Policy-gated` means it is deliberately enabled only by deployment
 configuration. `Limitation` means Cura exposes the boundary rather than
 claiming a missing workflow is complete.
 
+The release-gate mapping for every catalogue row and the multi-role stories is
+maintained in [`test-coverage-matrix.md`](test-coverage-matrix.md).
+
 ## Screen and direct-navigation map
 
 | Role | Visible navigation / entry point | Reachable route | Server boundary | Result when a user follows or hand-types a disallowed route |

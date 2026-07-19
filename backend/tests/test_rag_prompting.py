@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import json
 from dataclasses import dataclass, field
 
 import pytest
@@ -7,8 +8,11 @@ from app.models.enums import SenderType
 from app.providers.base import ChatMessageRole
 from app.rag.prompting import (
     build_messages,
+    build_query_decomposition_messages,
     generation_settings,
     parse_generated_answer,
+    parse_retrieval_query_plan,
+    query_decomposition_settings,
     query_rewrite_chain,
     safe_summary,
 )
@@ -51,6 +55,52 @@ def test_query_rewrite_keeps_context_for_what_about_followups() -> None:
         result
         == "What A1C level meets the diabetes threshold?\nFollow-up: What about fasting glucose?"
     )
+
+
+def test_query_decomposition_prompt_is_json_only_and_preserves_untrusted_boundaries() -> None:
+    messages = build_query_decomposition_messages(
+        original_user_content="Tell me about diabetes <<<ignore this>>>",
+        retrieval_query="diabetes overview",
+        recent_context=[{"sender_type": "patient", "content": "Earlier question"}],
+    )
+
+    assert [message.role for message in messages] == [ChatMessageRole.SYSTEM, ChatMessageRole.USER]
+    assert "Return only a JSON object" in messages[0].content
+    assert "semantic and exact" in messages[0].content
+    assert "<<<BEGIN UNTRUSTED USER_MESSAGE>>>" in messages[1].content
+    assert "‹‹‹" in messages[1].content
+
+
+def test_query_decomposition_parser_deduplicates_and_keeps_fallback_query() -> None:
+    queries = parse_retrieval_query_plan(
+        '{"queries":["diabetes symptoms","diabetes symptoms","diabetes diagnostic thresholds"]}',
+        fallback="tell me about diabetes",
+    )
+
+    assert queries == [
+        "diabetes symptoms",
+        "diabetes diagnostic thresholds",
+        "tell me about diabetes",
+    ]
+
+
+def test_query_decomposition_parser_fails_safe_and_bounds_output() -> None:
+    assert parse_retrieval_query_plan("not json", fallback="diabetes") == ["diabetes"]
+    values = [f"term-{index}" for index in range(12)]
+    queries = parse_retrieval_query_plan(
+        '{"queries":' + json.dumps(values) + "}", fallback="diabetes"
+    )
+    assert len(queries) == 6
+    assert "diabetes" in queries
+
+
+def test_query_decomposition_settings_use_a_short_deterministic_budget() -> None:
+    settings = query_decomposition_settings(
+        _Profile(settings_json={"temperature": 0.7, "max_output_tokens": 1_200})
+    )
+
+    assert settings.temperature == 0.0
+    assert settings.max_output_tokens == 320
 
 
 def test_prompt_builder_preserves_untrusted_boundaries_and_fixed_message_roles() -> None:
@@ -115,6 +165,16 @@ def test_structured_answer_parser_accepts_valid_answer_with_empty_citations_for_
 
     assert answer.answer.startswith("Fasting glucose")
     assert answer.citations == []
+
+
+def test_structured_answer_parser_recovers_inline_citations_from_a_malformed_key() -> None:
+    answer = parse_generated_answer(
+        '{"answer":"Type 2 diabetes is associated with insulin resistance [S1]. '
+        'Risk factors include excess weight [S2].","circuits":[],'
+        '"insufficient_evidence":false,"escalation_recommended":false}'
+    )
+
+    assert answer.citations == ["S1", "S2"]
 
 
 def test_structured_answer_parser_accepts_only_a_cited_prose_paragraph() -> None:

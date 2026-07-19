@@ -52,6 +52,7 @@ from app.providers.base import (
     ChatMessage,
     EmbeddingSettings,
     GenerationEventType,
+    GenerationSettings,
     ProviderError,
     ProviderErrorCode,
     RerankingProvider,
@@ -78,7 +79,11 @@ from app.rag.evidence import (
     evidence_label,
     soften_tentative_answer,
 )
-from app.rag.retrieval import get_active_embedding_index, hybrid_retrieve
+from app.rag.retrieval import (
+    get_active_embedding_index,
+    hybrid_retrieve,
+    merge_hybrid_results,
+)
 from app.rag.stream_registry import StreamRegistry as _StreamRegistry
 from app.rag.stream_registry import stream_registry as _stream_registry
 from app.rag.streaming import CitationBoundedSentenceGate, IncrementalAnswerExtractor
@@ -247,6 +252,8 @@ async def _collect_generation(
     messages: list[ChatMessage],
     cancel_event: threading.Event,
     delta_queue: asyncio.Queue[str | None] | None = None,
+    settings: GenerationSettings | None = None,
+    prompt_version: str | None = None,
 ) -> tuple[str | None, str | None]:
     output: list[str] = []
     actual_model: str | None = None
@@ -261,14 +268,14 @@ async def _collect_generation(
             attributes={
                 "cura.provider": provider,
                 "cura.requested_model": profile.provider_model_id,
-                "cura.prompt_version": prompting.PROMPT_VERSION,
+                "cura.prompt_version": prompt_version or prompting.PROMPT_VERSION,
                 "cura.retry_count": 0,
             },
         ) as generation_span:
             async for event in adapter.stream_chat(
                 model_id=profile.provider_model_id,
                 messages=messages,
-                settings=prompting.generation_settings(profile),
+                settings=settings or prompting.generation_settings(profile),
             ):
                 if cancel_event.is_set():
                     outcome = "cancelled"
@@ -316,6 +323,50 @@ async def _collect_generation(
             input_tokens=input_tokens or None,
             output_tokens=output_tokens or None,
         )
+
+
+async def _decompose_retrieval_queries(
+    *,
+    adapter: Any,
+    profile: ModelProfile,
+    provider: str,
+    original_user_content: str,
+    retrieval_query: str,
+    recent_context: list[dict[str, object]],
+) -> list[str]:
+    """Ask the configured model for bounded complementary retrieval queries.
+
+    Query planning is an optimization, not an authorization or safety
+    decision. If the provider cannot produce a valid plan, the deterministic
+    contextual rewrite remains the sole retrieval query.
+    """
+
+    with application_stage_span(
+        "query.decomposition",
+        attributes={"cura.prompt_version": prompting.QUERY_DECOMPOSITION_PROMPT_VERSION},
+    ) as decomposition_span:
+        try:
+            raw, _ = await _collect_generation(
+                adapter=adapter,
+                profile=profile,
+                provider=provider,
+                messages=prompting.build_query_decomposition_messages(
+                    original_user_content=original_user_content,
+                    retrieval_query=retrieval_query,
+                    recent_context=recent_context,
+                ),
+                cancel_event=threading.Event(),
+                settings=prompting.query_decomposition_settings(profile),
+                prompt_version=prompting.QUERY_DECOMPOSITION_PROMPT_VERSION,
+            )
+            queries = prompting.parse_retrieval_query_plan(raw or "", fallback=retrieval_query)
+            decomposition_span.set_attributes({"cura.query_count": len(queries)})
+            decomposition_span.set_outcome("success")
+            return queries
+        except (EndpointValidationError, ProviderConfigurationError, ProviderError):
+            decomposition_span.set_attributes({"cura.query_count": 1})
+            decomposition_span.set_outcome("fallback")
+            return [retrieval_query]
 
 
 def _conversation_is_ai_owned(session: Session, conversation: Conversation) -> bool:
@@ -775,21 +826,61 @@ async def stream_conversation_response(
             {"cura.policy_result": "rewritten" if retrieval_query != content else "unchanged"}
         )
         rewrite_span.set_outcome("success")
-    yield WorkflowEvent("retrieval.started", {"query_rewritten": retrieval_query != content})
+
+    # A broad question benefits from several complementary search formulations
+    # (for example, a topic query plus exact threshold/medication terms). The
+    # planner is bounded and fail-safe: a provider or parsing failure simply
+    # returns the deterministic rewrite as a one-query plan.
+    try:
+        decomposition_adapter = adapter_for_connection(generation_connection)
+        retrieval_queries = await _decompose_retrieval_queries(
+            adapter=decomposition_adapter,
+            profile=generation_profile,
+            provider=generation_connection.provider_type,
+            original_user_content=content,
+            retrieval_query=retrieval_query,
+            recent_context=recent_context,
+        )
+    except (EndpointValidationError, ProviderConfigurationError, ProviderError):
+        retrieval_queries = [retrieval_query]
+
+    yield WorkflowEvent(
+        "retrieval.started",
+        {
+            "query_rewritten": retrieval_query != content,
+            "query_count": len(retrieval_queries),
+        },
+    )
     retrieval_started_at = time.perf_counter()
-    query_embedding, index_version, index_id = await _embed_query(
-        session=session, query=retrieval_query, runtime=runtime
-    )
-    fused_candidates = hybrid_retrieve(
-        session,
-        retrieval_query,
-        query_embedding=query_embedding,
-        embedding_index_id=index_id,
-        result_limit=15,
-        scope=_patient_retrieval_scope(user=user, conversation=conversation),
-    )
+    embedding_index = get_active_embedding_index(session)
+    result_sets: list[list[RetrievedChunk]] = []
+    index_version: int | None = None
+    index_id: str | None = None
+    dense_enabled = False
+    retrieval_scope = _patient_retrieval_scope(user=user, conversation=conversation)
+    for planned_query in retrieval_queries:
+        query_embedding, query_index_version, query_index_id = await _embed_query(
+            session=session,
+            query=planned_query,
+            runtime=runtime,
+            embedding_index=embedding_index,
+        )
+        index_version = index_version if index_version is not None else query_index_version
+        index_id = index_id if index_id is not None else query_index_id
+        dense_enabled = dense_enabled or query_embedding is not None
+        result_sets.append(
+            hybrid_retrieve(
+                session,
+                planned_query,
+                query_embedding=query_embedding,
+                embedding_index_id=query_index_id,
+                result_limit=15,
+                scope=retrieval_scope,
+            )
+        )
+    fused_candidates = merge_hybrid_results(result_sets, limit=15)
     record_retrieval(
-        stage="hybrid",
+        stage="hybrid_multi_query",
         duration_seconds=time.perf_counter() - retrieval_started_at,
         candidate_count=len(fused_candidates),
         empty=not fused_candidates,
@@ -818,7 +909,8 @@ async def stream_conversation_response(
             "context_source_count": len(source_candidates),
             "context_source_minimum": MIN_PROMPT_EVIDENCE_SOURCES,
             "context_source_maximum": MAX_PROMPT_EVIDENCE_SOURCES,
-            "dense_enabled": query_embedding is not None,
+            "query_count": len(retrieval_queries),
+            "dense_enabled": dense_enabled,
             "reranking_skipped": reranking_skipped,
             "retrieval_index_version": index_version,
         },

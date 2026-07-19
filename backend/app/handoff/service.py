@@ -216,6 +216,12 @@ def claim_conversation(
         .limit(1)
     )
     if wait_started is not None:
+        # SQLite returns ``DateTime(timezone=True)`` values as naive objects
+        # while PostgreSQL returns aware UTC timestamps.  Normalize both
+        # representations before measuring the queue wait so the atomic claim
+        # path behaves consistently in unit and production databases.
+        if wait_started.tzinfo is None:
+            wait_started = wait_started.replace(tzinfo=UTC)
         observe_handoff_wait(
             duration_seconds=max(0.0, (datetime.now(UTC) - wait_started).total_seconds())
         )

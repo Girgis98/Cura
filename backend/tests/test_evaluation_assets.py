@@ -6,6 +6,9 @@ import sys
 from pathlib import Path
 from types import ModuleType
 
+import pytest
+from app.ingestion.parsers import parse_document
+
 _PROJECT_ROOT = Path(__file__).resolve().parents[2]
 _RUNNER_PATH = _PROJECT_ROOT / "evaluation" / "run_evaluation.py"
 
@@ -34,6 +37,38 @@ def test_synthetic_evaluation_corpus_is_complete_and_valid() -> None:
         "provider_failures": 5,
         "total": 60,
     }
+
+
+def test_local_sample_pdf_manifest_and_parser_provenance_when_available() -> None:
+    """Exercise the real PDF parser against the supplied local sample corpus.
+
+    The larger PDFs are intentionally ignored runtime fixtures, so a clean
+    checkout may not contain them. The portable Markdown evaluation corpus is
+    validated above; when the PDFs are present, this test verifies every
+    expected source can be parsed and retains page-level provenance.
+    """
+
+    sample_dir = _PROJECT_ROOT / "data" / "sample_docs"
+    if not sample_dir.is_dir():
+        pytest.skip("local data/sample_docs corpus is not present")
+
+    manifest = json.loads(
+        (_PROJECT_ROOT / "evaluation" / "sample_corpus_questions.json").read_text(encoding="utf-8")
+    )
+    assert manifest["default_active_space"] == "sample-public-space"
+    cases = manifest["cases"]
+    expected_files = {
+        case["expected_source"] for case in cases if isinstance(case.get("expected_source"), str)
+    }
+    available_files = {path.name for path in sample_dir.glob("*.pdf")}
+    assert expected_files <= available_files
+
+    for filename in sorted(expected_files):
+        parsed = parse_document(sample_dir / filename, media_type="application/pdf")
+        assert parsed.pages, filename
+        assert all(page.page_number is not None for page in parsed.pages), filename
+        assert all(page.provenance.get("metadata") is not None for page in parsed.pages), filename
+        assert sum(len(page.markdown) for page in parsed.pages) > 500, filename
 
 
 def test_evaluation_runner_scores_complete_redacted_results_and_enforces_targets(

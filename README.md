@@ -47,6 +47,10 @@ implementation boundaries. The maintained-source dependency evidence and
 Sentrux refactoring record are in
 [architecture quality](docs/architecture-quality.md).
 
+For the assessment submission, see the concise
+[technical overview](docs/TECHNICAL_OVERVIEW.md) and the
+[assessment traceability matrix](docs/assessment-traceability.md).
+
 ## Quick start with Docker Compose
 
 Docker Engine and the Docker Compose plugin are the only prerequisites for the
