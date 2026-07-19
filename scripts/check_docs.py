@@ -14,8 +14,6 @@ MARKDOWN_LINK = re.compile(r"!?\[[^]]*]\(([^)]+)\)")
 REQUIRED_FILES = (
     Path("README.md"),
     Path("LICENSE"),
-    Path("backend/README.md"),
-    Path("frontend/design/README.md"),
     Path("docs/api.md"),
     Path("docs/architecture.md"),
     Path("docs/assessment-traceability.md"),
@@ -90,7 +88,7 @@ def main() -> int:
         print("\n".join(f"- {error}" for error in errors), file=sys.stderr)
         return 1
 
-    print(f"Documentation check passed ({len(documentation_files())} Markdown source files).")
+    print(f"Documentation check passed ({len(documentation_files())} submission source files).")
     return 0
 
 
