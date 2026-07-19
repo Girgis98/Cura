@@ -155,6 +155,9 @@ export interface ChatStreamRetrievalStarted {
 
 export interface ChatStreamRetrievalCompleted {
   candidate_count: number;
+  context_source_count: number;
+  context_source_minimum: number;
+  context_source_maximum: number;
   dense_enabled: boolean;
   reranking_skipped: boolean;
   retrieval_index_version: number | null;

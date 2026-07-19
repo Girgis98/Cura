@@ -1,6 +1,6 @@
 "use client";
 
-import { FormEvent, useCallback, useEffect, useMemo, useRef, useState } from "react";
+import { FormEvent, KeyboardEvent, useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { AlertTriangle, Copy, MessageCircleMore, Send, Square, ThumbsDown, ThumbsUp } from "lucide-react";
 import { useSearchParams } from "next/navigation";
 
@@ -314,12 +314,15 @@ function MessageBubble({
   const isPatient = message.sender_type === "patient";
   const isHuman = message.sender_type === "agent";
   const evidence = evidenceLabelText(message.evidence_label);
+  const [copyState, setCopyState] = useState<"idle" | "copied" | "failed">("idle");
 
   async function copyAnswer() {
     try {
       await navigator.clipboard.writeText(message.content);
+      setCopyState("copied");
+      window.setTimeout(() => setCopyState("idle"), 2_000);
     } catch {
-      // Copy is a convenience only; browser permissions can decline it.
+      setCopyState("failed");
     }
   }
 
@@ -376,12 +379,15 @@ function MessageBubble({
         <div className="mt-3 flex flex-wrap items-center gap-2">
           <Button variant="ghost" size="small" type="button" onClick={copyAnswer}>
             <Copy className="mr-1 h-3.5 w-3.5" aria-hidden="true" />
-            Copy
+            {copyState === "copied" ? "Copied" : copyState === "failed" ? "Copy failed" : "Copy"}
           </Button>
           <Button
             variant="ghost"
             size="small"
             type="button"
+            className={cn(
+              feedback === "helpful" && "bg-teal/15 text-teal ring-1 ring-teal/30"
+            )}
             aria-pressed={feedback === "helpful"}
             onClick={() => onFeedback("helpful")}
           >
@@ -392,6 +398,9 @@ function MessageBubble({
             variant="ghost"
             size="small"
             type="button"
+            className={cn(
+              feedback === "not_helpful" && "bg-safety/10 text-safety ring-1 ring-safety/30"
+            )}
             aria-pressed={feedback === "not_helpful"}
             onClick={() => onFeedback("not_helpful")}
           >
@@ -399,6 +408,18 @@ function MessageBubble({
             Not helpful
           </Button>
         </div>
+      ) : null}
+      {feedback ? (
+        <p className="mt-2 text-xs text-ink-muted" role="status" aria-live="polite">
+          {feedback === "helpful"
+            ? "Thanks — you marked this answer helpful."
+            : "Thanks — your feedback helps us improve this answer."}
+        </p>
+      ) : null}
+      {copyState === "failed" ? (
+        <p className="mt-2 text-xs text-safety" role="alert">
+          Copying is unavailable in this browser. Select the answer text to copy it manually.
+        </p>
       ) : null}
     </article>
   );
@@ -430,6 +451,7 @@ export function ChatWorkspace() {
   const isReadOnly = conversation?.state === "CLOSED";
   const banner = conversation ? handoffBanner(conversation.state) : null;
   const isHumanOwned = conversation?.state === "HUMAN_ACTIVE";
+  const handoffAlreadyRequested = conversation ? handoffStates.has(conversation.state) : false;
 
   const loadConversation = useCallback(
     async (conversationId: string) => {
@@ -827,7 +849,13 @@ export function ChatWorkspace() {
   }
 
   async function requestHuman() {
-    if (!accessToken || isSending) {
+    if (
+      !accessToken ||
+      isSending ||
+      isReadOnly ||
+      !selectedKnowledgeBase ||
+      handoffAlreadyRequested
+    ) {
       return;
     }
     setError(null);
@@ -845,6 +873,22 @@ export function ChatWorkspace() {
     } catch (requestError) {
       setError(isApiError(requestError) ? requestError.message : "Unable to request a representative.");
     }
+  }
+
+  function handleComposerKeyDown(event: KeyboardEvent<HTMLTextAreaElement>) {
+    if (event.key !== "Enter" || event.nativeEvent.isComposing) {
+      return;
+    }
+    // Preserve the normal textarea affordance for deliberate multiline input.
+    if (event.shiftKey) {
+      return;
+    }
+    event.preventDefault();
+    if (event.ctrlKey) {
+      void requestHuman();
+      return;
+    }
+    event.currentTarget.form?.requestSubmit();
   }
 
   const composerPlaceholder = useMemo(() => {
@@ -1043,11 +1087,15 @@ export function ChatWorkspace() {
             id="chat-message"
             value={draft}
             onChange={(event) => setDraft(event.target.value)}
+            onKeyDown={handleComposerKeyDown}
             placeholder={composerPlaceholder}
             disabled={isReadOnly || isSending || !selectedKnowledgeBase}
             maxLength={12_000}
             required
           />
+          <p className="text-xs text-muted" aria-label="Keyboard shortcuts">
+            Enter to send · Shift+Enter for a new line · Ctrl+Enter to request a representative
+          </p>
           <div className="flex flex-wrap items-center justify-between gap-3">
             <Button
               type="button"
@@ -1057,8 +1105,7 @@ export function ChatWorkspace() {
                 !selectedKnowledgeBase ||
                 isReadOnly ||
                 isSending ||
-                conversation?.state === "HUMAN_QUEUED" ||
-                isHumanOwned
+                handoffAlreadyRequested
               }
             >
               <MessageCircleMore className="mr-2 h-4 w-4" aria-hidden="true" />

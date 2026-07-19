@@ -786,6 +786,117 @@ test("patient can sign in and render the chat workspace", async ({ page }) => {
   await expect(page.getByText("General health information from an approved knowledge base", { exact: false })).toBeVisible();
 });
 
+test("patient composer sends with Enter and requests a representative with Ctrl+Enter", async ({ page }) => {
+  await installApiMocks(page, "patient");
+  const conversation = {
+    id: "keyboard-shortcut-conversation",
+    knowledge_base_id: publishedKnowledgeBase.id,
+    state: "AI_ACTIVE",
+    assigned_agent: null,
+    handoff_reason: null,
+    safety_level: "routine",
+    runtime_configuration_version: 1,
+    version: 1,
+    created_at: "2026-01-01T00:00:00Z",
+    updated_at: "2026-01-01T00:00:00Z",
+    closed_at: null
+  };
+  const postedMessages: string[] = [];
+  let streamMessages: object[] = [];
+  let handoffRequests = 0;
+
+  await page.route(/\/api\/v1\/conversations$/, async (route) => {
+    if (route.request().method() !== "POST") {
+      await route.fallback();
+      return;
+    }
+    await route.fulfill({ contentType: "application/json", body: JSON.stringify({ conversation }) });
+  });
+  await page.route(/\/api\/v1\/conversations\/keyboard-shortcut-conversation$/, async (route) => {
+    if (route.request().method() === "GET") {
+      await route.fulfill({ contentType: "application/json", body: JSON.stringify({ conversation }) });
+      return;
+    }
+    await route.fallback();
+  });
+  await page.route(/\/api\/v1\/conversations\/keyboard-shortcut-conversation\/messages$/, async (route) => {
+    if (route.request().method() === "GET") {
+      await route.fulfill({
+        contentType: "application/json",
+        body: JSON.stringify({ conversation, items: streamMessages })
+      });
+      return;
+    }
+    postedMessages.push((route.request().postDataJSON() as { content: string }).content);
+    const patientMessage = {
+      id: `patient-${postedMessages.length}`,
+      conversation_id: conversation.id,
+      sender_type: "patient",
+      content: postedMessages.at(-1),
+      status: "completed",
+      citations: [],
+      evidence_label: null,
+      insufficient_evidence: false,
+      created_at: "2026-01-01T00:00:01Z"
+    };
+    const assistantMessage = {
+      id: `assistant-${postedMessages.length}`,
+      conversation_id: conversation.id,
+      sender_type: "assistant",
+      content: "Received.",
+      status: "completed",
+      citations: [],
+      evidence_label: null,
+      insufficient_evidence: false,
+      created_at: "2026-01-01T00:00:02Z"
+    };
+    streamMessages = [patientMessage, assistantMessage];
+    const body = [
+      `event: message.accepted\ndata: ${JSON.stringify(patientMessage)}`,
+      `event: message.completed\ndata: ${JSON.stringify(assistantMessage)}`
+    ].join("\n\n");
+    await route.fulfill({
+      headers: { "content-type": "text/event-stream" },
+      body: `${body}\n\n`
+    });
+  });
+  await page.route(/\/api\/v1\/conversations\/keyboard-shortcut-conversation\/handoff\/request$/, async (route) => {
+    handoffRequests += 1;
+    const queuedConversation = { ...conversation, state: "HUMAN_QUEUED", version: 2 };
+    await route.fulfill({
+      contentType: "application/json",
+      body: JSON.stringify({ conversation: queuedConversation, handoff_event: {} })
+    });
+  });
+
+  await signIn(page, "patient");
+  await page.getByLabel("Knowledge base").selectOption(publishedKnowledgeBase.id);
+  const composer = page.getByLabel("Your message");
+  await expect(composer).toBeEnabled();
+  await expect(page.getByLabel("Keyboard shortcuts")).toContainText("Enter to send");
+
+  await composer.fill("line one");
+  await composer.press("Shift+Enter");
+  await composer.type("line two");
+  await expect(composer).toHaveValue("line one\nline two");
+
+  await composer.fill("hello from the keyboard");
+  await composer.press("Enter");
+  await expect.poll(() => postedMessages).toEqual(["hello from the keyboard"]);
+  await expect(page.getByText("Received.", { exact: true })).toBeVisible();
+  await page.getByRole("button", { name: "Helpful", exact: true }).click();
+  await expect(page.getByText("Thanks — you marked this answer helpful.", { exact: true })).toBeVisible();
+  await expect(page.getByRole("button", { name: "Helpful", exact: true })).toHaveAttribute("aria-pressed", "true");
+  await page.getByRole("button", { name: "Not helpful", exact: true }).click();
+  await expect(page.getByText("Thanks — your feedback helps us improve this answer.", { exact: true })).toBeVisible();
+  await expect(page.getByRole("button", { name: "Not helpful", exact: true })).toHaveAttribute("aria-pressed", "true");
+
+  await composer.fill("please connect me to a representative");
+  await composer.press("Control+Enter");
+  await expect.poll(() => handoffRequests).toBe(1);
+  await expect(page.getByText("A healthcare representative has been requested.", { exact: false })).toBeVisible();
+});
+
 test("patient can browse an approved knowledge base before starting a new conversation", async ({ page }) => {
   await installApiMocks(page, "patient");
   await signIn(page, "patient");
