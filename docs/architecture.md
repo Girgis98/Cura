@@ -19,7 +19,7 @@ flowchart LR
     CONV --> SAFE[Safety and escalation gate]
     SAFE -->|AI active| INTENT[Small-talk intent gate]
     INTENT -->|knowledge query| RAG[Grounded RAG workflow]
-    INTENT -->|greeting / goodbye / thanks| REPLY[Static conversational reply]
+    INTENT -->|soft prompt| REPLY[Direct soft-prompt LLM reply]
     SAFE -->|handoff| HANDOFF[Persisted handoff state machine]
 
     RAG --> REWRITE[Contextual query rewrite]
@@ -66,6 +66,14 @@ restores it only in that tab after a refresh, validates it through
 `GET /auth/me`, and clears it on logout, expiry, or a `401`. The database user
 status and role remain authoritative, so disabling a user or changing their
 role takes effect on their next protected request.
+
+The administrator LLM playground (`/admin/playground`) is a separate
+conversation type. It uses the same token-aware memory manager as patient chat,
+but deliberately skips patient RAG retrieval, clinical answer formatting, and
+patient handoff orchestration. It remains admin-only, records provider/model
+metadata for reproducibility, streams raw model output over SSE, and exposes a
+request-context preview so an operator can inspect the exact bounded messages
+and token budget before sending.
 
 ## Knowledge-base spaces and approval boundary
 

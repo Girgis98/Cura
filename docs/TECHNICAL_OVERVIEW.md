@@ -100,6 +100,20 @@ is blocked. Internal notes never enter patient history or AI context. Return
 to AI and close are explicit, audited transitions, and human messages remain
 available to subsequent bounded context.
 
+The default local embedding option is Alibaba GTE Qwen2 1.5B with a
+configurable 8,192-token operational input limit. It can run through the
+optional native Hugging Face adapter or a dedicated Infinity service. Both
+options feed the same versioned embedding-index migration path; a cloud
+embedding profile is an alternative, not an automatic fallback.
+
+The administrator-only `/admin/playground` is the operational model-debugging
+path. It lets an administrator choose a saved provider/model, preview the
+exact token-budgeted prompt, stream a raw response, and reset the session. It
+uses `admin_playground` conversations and the same durable memory manager, but
+does not run patient RAG, citations, clinical safety orchestration, or human
+handoff. This keeps provider experiments separate from patient conversations
+and knowledge-base evidence.
+
 ## Deployment
 
 The primary evaluator path is:
@@ -137,6 +151,16 @@ The in-process rate limiter, demo accounts, local storage, and synthetic
 fixtures are challenge/development controls. Cura makes no HIPAA, GDPR, or
 other formal compliance claim.
 
+## Verification snapshot (2026-07-19)
+
+`make test-all` passed after the current changes: 434 backend unit/API/story
+tests, 11 PostgreSQL/pgvector integration tests, 26 Playwright journeys, a
+valid 60-case evaluation manifest, Compose validation, documentation checks,
+and `pip-audit` with no known vulnerabilities. The default backend collection
+reports one intentional Testcontainers skip before the Docker-backed
+integration target is run. Browser checks use the pinned Playwright container
+so the result is independent of the host Node.js version.
+
 ## Future improvements
 
 Before real sensitive deployment, the next work should include enterprise
@@ -146,4 +170,3 @@ provider/model health dashboards, human-agent notifications, distributed rate
 limiting and stream cancellation, horizontal worker scaling, and a Kubernetes
 deployment profile. These are intentionally separate from the assessment's
 working Compose demonstration.
-

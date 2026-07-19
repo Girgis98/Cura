@@ -1,27 +1,41 @@
 # Cura release-gate coverage matrix
 
-This matrix was created from `docs/user-workflows.md`, `docs/workflow-audit.md`,
-the OpenAPI route manifest, and the existing pytest/Playwright suites before
-adding this QA pass.  It is deliberately a test map rather than a claim that a
-visible screen alone proves authorization.  Direct API tests remain the source
-of truth for role and state boundaries.
+This matrix is maintained from `docs/user-workflows.md`,
+`docs/workflow-audit.md`, the OpenAPI route manifest, and the current
+pytest/Playwright suites. It is deliberately a test map rather than a claim
+that a visible screen alone proves authorization. Direct API tests remain the
+source of truth for role and state boundaries.
 
 ## Baseline and planned additions
 
-The existing suite already covered ingestion primitives, document membership,
-retrieval scope, request processing, user safeguards, provider policy, handoff
-ownership, and the principal browser screens.  The material gaps found before
-this pass were:
+The current suite covers ingestion primitives, document membership, retrieval
+scope, request processing, user safeguards, provider policy, handoff
+ownership, shared conversation memory, the admin LLM playground, and the
+principal browser screens. The important regression boundaries are:
 
 - the role matrix had only the two status routes;
 - story coverage was not explicitly traceable to the catalogue IDs;
 - several invalid-state and cross-role API branches were only implied by UI
   hiding;
-- the reset/deploy acceptance path had no repeatable release-gate record.
+- provider catalog-vs-runtime discovery and post-save discovery responses;
+- reset/deploy acceptance with a repeatable release-gate record.
 
 The added tests use the names below so a failure points back to a catalogue row
 or stakeholder story.  Existing tests are retained and extended rather than
 replaced.
+
+## Cross-cutting memory and playground coverage
+
+The catalogue IDs remain focused on patient/staff workflows; these additional
+tests cover the shared infrastructure used by those workflows:
+
+| Capability | Automated coverage |
+| --- | --- |
+| Intent lanes (soft prompt, knowledge query, reject) and legacy greeting/thanks labels | `test_conversation_intent.py`, `test_rag_prompting.py`, `test_safety_rules.py` |
+| Token-aware bounded history, recursive summarization, display-text cleaning, concurrency/version conflicts | `test_conversation_memory.py` |
+| Admin playground message ordering, persistence, reset, admin-only access | `test_playground.py`, `test_api_contract.py` |
+| Playground context preview and SSE token streaming | `test_playground.py`, `app/api/v1/playground.py`, frontend `/admin/playground` component build/typecheck |
+| Provider catalog search before load vs loaded-runtime inspection | `test_model_catalog_search.py`, `role-workspaces.spec.ts` provider lifecycle |
 
 ## Administrator catalogue
 
@@ -169,3 +183,10 @@ make test-all
 The Testcontainers module is intentionally opt-in because it requires Docker;
 the default backend command still runs all deterministic role, state-machine,
 RAG, security, and S1--S10 story assertions.
+
+Release-gate evidence from 2026-07-19: 434 backend tests passed (one default
+Testcontainers skip), 11 Docker-backed integration tests passed, 26 Playwright
+tests passed in the pinned browser container, the 60-case evaluation manifest
+validated, Compose and documentation checks passed, and `pip-audit` reported
+no known vulnerabilities. The host-only frontend target remains a Node.js 20+
+requirement; the aggregate target intentionally avoids that host dependency.

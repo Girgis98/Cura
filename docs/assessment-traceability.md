@@ -36,15 +36,23 @@ in this repository, not merely a UI label or design intention.
 | Confidence scoring | Complete as evidence labels | Strong/Limited/Insufficient server calculation and UI labels |
 | Local LLM support | Implemented; live inference depends on enabled profile/model | Ollama/vLLM adapters, Compose profiles, provider tests, deployment defaults; live model calls are not part of CI |
 | Prompt-injection controls beyond documentation | Complete | scanner, safety rules, untrusted delimiters, citation/output guards |
-| Automated testing | Complete | 386 backend tests, 11 PostgreSQL integration tests, 24 Playwright tests, evaluation fixtures |
+| Automated testing | Complete | 434 backend tests, 11 PostgreSQL integration tests, 26 Playwright tests, evaluation fixtures |
 | Monitoring and logging | Complete for challenge scope | OpenTelemetry, Prometheus metrics, structured redacted logs, optional Langfuse |
 | Docker Compose/Kubernetes deployment | Docker Compose complete; Kubernetes not implemented | `compose.yaml`, `make deploy`, health checks |
 | CI/CD pipeline | Complete | `.github/workflows/ci.yml` and `make test-all` gate |
+
+The administrator model-debugging path is available at `/admin/playground`.
+It is intentionally outside the patient RAG contract: it uses an
+`admin_playground` conversation, the shared token-aware memory service,
+request-context preview, and SSE streaming, while omitting clinical answer
+formatting, patient citations, and handoff orchestration. Admin-only API and
+memory/playground tests cover its persistence and reset boundaries.
 
 ## Evaluator path
 
 ```text
 make deploy
+  -> (optional) configure and preview a model in Admin -> LLM playground
   -> sign in with the documented patient account
   -> select a published space
   -> ask a supported question and inspect citations

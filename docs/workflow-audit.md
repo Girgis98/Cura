@@ -25,7 +25,7 @@ maintained in [`test-coverage-matrix.md`](test-coverage-matrix.md).
 | Human agent | Escalations | `/agent` | agent/admin queue, assignment, and conversation-scope checks | A non-agent cannot use queue APIs; another agent cannot read/reply to an assigned active case |
 | Review Agent | Review queue | `/review` | review-role capability and request-state checks | Provider, user, audit, and KB management APIs remain forbidden |
 | Moderator | Review queue, Knowledge | `/review`, `/admin/knowledge-base` | moderator content/review RBAC | Provider, user, and audit APIs remain forbidden |
-| Administrator | Overview, Escalations, Review queue, Knowledge, Users & roles, Audit logs, AI setup | `/admin`, `/agent`, `/review`, `/admin/knowledge-base`, `/admin/users`, `/admin/audit`, `/admin/setup/providers` | admin RBAC, service state machines, privacy policy | Admin may reach staff interfaces, but cannot bypass confirmation, lifecycle, privacy, or last-admin safeguards |
+| Administrator | Overview, Escalations, Review queue, Knowledge, Users & roles, Audit logs, AI setup, LLM playground | `/admin`, `/agent`, `/review`, `/admin/knowledge-base`, `/admin/users`, `/admin/audit`, `/admin/setup/providers`, `/admin/playground` | admin RBAC, service state machines, privacy policy | Admin may reach staff interfaces, but cannot bypass confirmation, lifecycle, privacy, or last-admin safeguards |
 
 The active V2 shell is built from `NEXT_PUBLIC_UI_SHELL_V2`; Compose passes
 the value as a frontend build argument. V1 retains the same role-filtered
@@ -56,6 +56,16 @@ browser tab, then revalidated with `GET /auth/me`.
 | A15 | Any protected direct route | all route/service RBAC checks | Implemented; RBAC, API contract, and browser role-workspace tests |
 | A16 | AI setup → public model catalogs | `POST /provider-connections/local-discovery` with `source=catalog` | Implemented; framework-scoped Hugging Face/Ollama catalog search returns un-loaded candidates and browser flow pre-fills a durable connection |
 | A17 | AI setup → local Hugging Face role lanes | provider connection, model validation, and model-profile routes | Implemented; native Transformers adapter probes generation/embeddings/cross-encoder reranking lazily and preserves explicit role validation |
+
+#### Supplemental administrator diagnostic path
+
+`/admin/playground` is an admin-only operator screen for raw model checks. It
+loads or creates the current `admin_playground` conversation, lets the operator
+choose a saved provider/model and system prompt, previews the token-budgeted
+context, streams a message, and resets the session. The API is covered by the
+playground/API-contract tests; the screen's build and role navigation are
+covered by the frontend gate. It shares memory code with patient chat but does
+not run patient RAG, citations, or handoff orchestration.
 
 ### Moderator
 
@@ -165,6 +175,7 @@ Moderator / Review Agent
 
 Administrator
   Overview -> AI setup -> validate profiles -> activate runtime/index
+  Overview -> LLM playground -> preview bounded context -> stream/reset model session
   Overview -> Knowledge / Review / Users & roles / Audit logs
 
 Human agent

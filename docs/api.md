@@ -27,10 +27,29 @@ All API routes below are rooted at `/api/v1` and require a bearer token unless n
 | Patient KB requests | patient | `GET /knowledge-bases`, `GET /knowledge-base-requests/mine`, request detail/create/patch, attach or delete pending files, and submit |
 | Request review | admin/moderator/review agent | review queue/detail, bounded parsed pending-file preview, validate/start-review, request-changes/reject; `GET /knowledge-base-requests/review-capabilities` exposes approval/retry policy, `POST /knowledge-base-requests/{id}/retry-processing` is staff-only, while the server still enforces every policy |
 | Provider setup | administrator | catalog, connection test/discovery/CRUD, model profiles (including optional reranker enable/disable), embedding-index rebuild/activation, runtime configuration validation/activation/history/rollback |
-| LLM playground | administrator | `GET/POST /admin/playground/conversations`, settings patch/reset, message SSE, and request-context preview for raw model testing with shared conversation memory |
+| LLM playground | administrator | `POST /admin/playground/conversations`, `GET /admin/playground/conversations/active`, conversation settings/read/reset, message SSE, and request-context preview for raw model testing with shared conversation memory |
 | User administration | administrator | `GET/POST /users`, confirmation-gated `PATCH /users/{id}` for name/password/role/status edits, and `DELETE /users/{id}` to remove access; email is immutable, and removal retains the account for audit/history |
 | Audit history | administrator | `GET /audit-events` with safe resource-type/resource-ID filters; persisted metadata is redacted before return |
 | Operations | anonymous | `GET /health/live`, `GET /health/ready`, `GET /metrics` |
+
+### Administrator LLM playground
+
+All playground routes are under `/admin/playground` and require the `admin`
+role. `GET /conversations/active` creates or resumes the current administrator
+session; `POST /conversations` creates one with optional system prompt/provider
+and model overrides. `PATCH /conversations/{id}` saves those settings,
+`GET /conversations/{id}` and `GET /conversations/{id}/messages` reload the
+durable state, `POST /conversations/{id}/preview` returns the exact
+token-budgeted request context without persisting a turn, and
+`POST /conversations/{id}/reset` starts a fresh playground conversation.
+
+`POST /conversations/{id}/messages` is an SSE stream with
+`request.context`, `message.started`, `token.delta`, `message.completed`, and
+`error` events. Playground messages are raw model tests: they do not perform
+patient RAG retrieval or emit patient citations, but they use the shared
+token-aware memory manager and preserve provider/model metadata for repeatable
+diagnostics. Internal provider failures are returned as normalized error codes;
+credentials and raw provider payloads are not exposed.
 
 ## Streamed chat
 

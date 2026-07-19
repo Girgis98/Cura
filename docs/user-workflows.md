@@ -57,6 +57,19 @@ product limit rather than pretending an isolated screen completes a journey.
 | A17 | Admin finds a model before downloading it. | **AI setup** is open and the deployment allowlist includes the chosen local framework. | Choose **Public catalogs**, framework, and role; search model IDs; select a candidate to prefill the connection. | Catalog outage is isolated to a safe unavailable state; candidates are marked not loaded and cannot be activated without runtime validation. | Admin only → `POST /provider-connections/local-discovery` with `source=catalog`. Acceptance: Hugging Face/vLLM/Infinity search uses the Hub catalog; Ollama search uses its public library. |
 | A18 | Admin assigns local Hugging Face roles independently. | Local-ML extra is enabled and a model candidate is selected. | Save a native Transformers connection, discover/validate it, then create a generation, embedding, or optional cross-encoder profile. | Missing local-ML dependencies or incompatible model architecture produces a normalized validation error; no cloud fallback occurs silently. | Admin only → provider connection/model/profile routes. Acceptance: the provider is labeled Transformers, not embeddings-only, and role capability probes remain authoritative. |
 
+### Supplemental administrator diagnostic path
+
+The **LLM playground** at `/admin/playground` is intentionally a separate
+operator workflow rather than another patient-chat story. An administrator
+selects a saved connection and model, edits a system prompt, previews the exact
+token-budgeted request context, sends a raw prompt over SSE, and can reset the
+playground conversation. The backend stores it as `admin_playground`, shares
+the bounded memory/summarization service, and excludes patient RAG, citation
+requirements, and handoff orchestration. This lets operators compare provider
+behaviour without contaminating patient conversations or knowledge-base
+evidence. The direct API requires the admin role even when the page is reached
+by a handcrafted URL.
+
 ## Moderator use cases
 
 | ID | Actor and goal | Start / preconditions | Main flow → backend action | Alternative / failure path | Permission, screens, final state, and acceptance |

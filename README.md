@@ -26,6 +26,9 @@ patient-specific conversations.
   citations.
 - Bounded multi-turn memory, structured generation, Server-Sent Events (SSE),
   deterministic health-safety checks, and emergency-oriented escalation.
+- A shared, token-aware memory service for patient chat and the administrator
+  LLM playground; older turns are summarized only when the selected model's
+  context budget requires it.
 - An auditable human-handoff state machine with an atomic queue claim; the AI
   cannot respond while a human owns a conversation.
 - Provider setup for local, cloud, and compatible APIs, with separately
@@ -34,7 +37,8 @@ patient-specific conversations.
   indexes.
 - A patient chat, human-agent queue, published-space browser, private
   knowledge-base request/review workflow, knowledge-base administration area,
-  and provider-setup interface.
+  provider-setup interface, and administrator LLM playground for testing a
+  selected model without patient RAG orchestration.
 - Structured redacted logs, OpenTelemetry instrumentation, Prometheus metrics,
   an opt-in local observability overlay, synthetic evaluation fixtures, and
   unit, integration, provider, safety, and browser smoke tests.
@@ -137,6 +141,11 @@ identity solution.
    HUMAN_ACTIVE.
 8. Optionally open the metrics endpoint or the observability overlay to show
    correlated, redacted operational signals.
+9. For model diagnostics, open **Admin → LLM playground**. Select a saved
+   provider/model, edit the system prompt, preview the exact token-budgeted
+   context, then send a prompt and watch the raw model stream. This path is
+   admin-only, uses synthetic-demo policy, skips patient RAG and safety
+   orchestration prompts, and still persists bounded conversation memory.
 
 ### Deployment-managed local runtimes
 
@@ -374,6 +383,27 @@ data-handling constraints are in [docs/observability.md](docs/observability.md).
 | An agent cannot reply | The conversation must be queued and claimed by that agent. During HUMAN_ACTIVE, AI replies are intentionally disabled; only the assigned agent can respond or return it to AI. |
 | Playwright cannot launch | Run cd frontend && npx playwright install chromium; on Linux CI use --with-deps. |
 | You need a clean demo database | Stop the stack and run make reset-data; this permanently deletes local Compose volumes. |
+
+## Verified release-gate result (2026-07-19)
+
+The current deliverable was verified with `make test-all`:
+
+- Backend Ruff, formatting, mypy (98 source files), pip-audit, and **434
+  passed** unit/API/story tests. The default run reports one intentional skip
+  for the opt-in Testcontainers test; the integration target then passes **11
+  tests** with Docker.
+- Frontend lint, TypeScript typecheck, Next.js production build, and **26
+  Playwright tests passed** in the pinned Playwright container.
+- The synthetic evaluation manifest is valid: 60 cases (25 answerable, 10
+  unanswerable, 5 multi-turn, 5 escalation, 5 direct-injection, 5
+  indirect-injection, and 5 provider-failure).
+- Compose configuration and documentation checks passed, and `pip-audit`
+  reported no known vulnerabilities.
+
+The host `make frontend-e2e` target requires Node.js 20+; `make test-all`
+avoids host-version drift by running browser checks in the Playwright
+container. Browser reports, traces, build output, coverage, local `.env`
+files, and other runtime byproducts are ignored and are not deliverables.
 
 ## Project layout
 
