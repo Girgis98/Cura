@@ -114,6 +114,13 @@ _PROVIDER_UNAVAILABLE = (
     "representative has been requested."
 )
 
+# Retrieval can produce a larger candidate set, but the generation prompt uses
+# a bounded evidence window. Three sources is the minimum useful context for
+# the model when that many distinct, usable chunks exist; the selector still
+# passes through fewer candidates rather than inventing evidence.
+MIN_PROMPT_EVIDENCE_SOURCES = 3
+MAX_PROMPT_EVIDENCE_SOURCES = 6
+
 
 @dataclass(frozen=True)
 class WorkflowEvent:
@@ -442,6 +449,18 @@ def _select_evidence_candidates(
     return selected
 
 
+def _prompt_evidence_limit(profile: ModelProfile) -> int:
+    """Return the bounded model-context budget for a generation profile."""
+
+    return _bounded_profile_int(
+        profile,
+        "max_evidence_sources",
+        default=MAX_PROMPT_EVIDENCE_SOURCES,
+        minimum=MIN_PROMPT_EVIDENCE_SOURCES,
+        maximum=MAX_PROMPT_EVIDENCE_SOURCES,
+    )
+
+
 async def _rerank_candidates(
     *,
     session: Session,
@@ -475,11 +494,23 @@ async def _rerank_candidates(
             return candidates[:6], True
         candidate_count = min(
             len(candidates),
-            _bounded_profile_int(profile, "candidate_count", default=12, minimum=1, maximum=15),
+            _bounded_profile_int(
+                profile,
+                "candidate_count",
+                default=12,
+                minimum=MIN_PROMPT_EVIDENCE_SOURCES,
+                maximum=15,
+            ),
         )
         top_k = min(
             candidate_count,
-            _bounded_profile_int(profile, "top_k", default=6, minimum=1, maximum=6),
+            _bounded_profile_int(
+                profile,
+                "top_k",
+                default=MAX_PROMPT_EVIDENCE_SOURCES,
+                minimum=MIN_PROMPT_EVIDENCE_SOURCES,
+                maximum=MAX_PROMPT_EVIDENCE_SOURCES,
+            ),
         )
         with application_stage_span(
             "retrieval.rerank",
@@ -769,10 +800,24 @@ async def stream_conversation_response(
         query=retrieval_query,
         candidates=fused_candidates,
     )
+    # Keep the final prompt budget separate from retrieval and reranking. The
+    # event reports both counts so operators can distinguish retrieved
+    # candidates from the evidence actually supplied to the LLM.
+    evidence_limit = _prompt_evidence_limit(generation_profile)
+    selected_candidates = _select_evidence_candidates(
+        fused_candidates,
+        candidates,
+        limit=evidence_limit,
+    )
+    source_candidates = assign_source_ids(selected_candidates)
+    evidence = {candidate.source_id: candidate.chunk.content for candidate in source_candidates}
     yield WorkflowEvent(
         "retrieval.completed",
         {
             "candidate_count": len(candidates),
+            "context_source_count": len(source_candidates),
+            "context_source_minimum": MIN_PROMPT_EVIDENCE_SOURCES,
+            "context_source_maximum": MAX_PROMPT_EVIDENCE_SOURCES,
             "dense_enabled": query_embedding is not None,
             "reranking_skipped": reranking_skipped,
             "retrieval_index_version": index_version,
@@ -814,30 +859,6 @@ async def stream_conversation_response(
         yield WorkflowEvent("message.completed", _message_event(response))
         return
 
-    # Keep the prompt evidence budget independently configurable from
-    # retrieval/reranking.  Compact local models are often more reliable when
-    # given only the strongest few chunks, while larger providers can consume
-    # the full bounded set.  The setting is persisted with the generation
-    # profile so an administrator can tune it without changing code.
-    evidence_limit = _bounded_profile_int(
-        generation_profile,
-        "max_evidence_sources",
-        default=6,
-        minimum=1,
-        maximum=6,
-    )
-    # A one-source budget is intended for compact local models. Prefer the
-    # cross-encoder's specific result when available, falling back to the
-    # fusion leader if reranking was skipped. For larger budgets, retain the
-    # reranked order but always include the fusion leader as a diversity guard
-    # when it would otherwise be dropped.
-    selected_candidates = _select_evidence_candidates(
-        fused_candidates,
-        candidates,
-        limit=evidence_limit,
-    )
-    source_candidates = assign_source_ids(selected_candidates)
-    evidence = {candidate.source_id: candidate.chunk.content for candidate in source_candidates}
     generation_user_content = content
     if retrieval_query != content:
         generation_user_content = (

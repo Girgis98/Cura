@@ -45,6 +45,15 @@ RRF(d) = sum(1 / (k + rank_i(d)))
 
 The default starting constant is 60. Exact lexical matches remain valuable for rare terminology, names, codes, and numerical details. Reranking is optional: its outage preserves the RRF ordering and records that it was skipped.
 
+The chat path requests up to 20 dense and 20 lexical candidates, fuses and
+deduplicates them to at most 15 candidates, and then optionally reranks that
+set. The generation prompt receives at most 6 validated source chunks. Its
+configured budget is clamped to a minimum of 3 whenever at least three usable
+chunks exist; if retrieval produces only one or two usable chunks, only those
+real chunks are supplied. No placeholder evidence is created to meet the
+minimum. The `retrieval.completed` event reports both the ranked candidate
+count and the final `context_source_count` supplied to the model.
+
 Every chat retrieval scope contains the conversation's one persisted
 knowledge-base ID. PostgreSQL joins the space record and admits only published
 spaces, so a user-controlled frontend filter cannot retrieve content from a

@@ -123,14 +123,16 @@ activates the ready candidate.
 
 ### Compact local-model evidence budgets
 
-Generation profiles may set `max_evidence_sources` (bounded to 1–6; the live
-demo uses 3 for the local Qwen model). A compact budget keeps prompt size
-and model confusion bounded while retaining enough context for threshold and
-safety sections. A one-source budget selects the optional cross-encoder's top
-result when reranking is available, falling back to the hybrid-fusion leader
-when it is not. Wider budgets use reranker order but retain the fusion leader
-as a diversity guard. This is a prompt-budget control, not a trust decision:
-citation IDs are still assigned and validated server-side.
+Generation profiles may set `max_evidence_sources` (bounded to 3–6). The
+default is 6, and the runtime clamps older or invalid values below 3 to 3 when
+three usable chunks are available. A compact budget keeps prompt size and
+model confusion bounded while retaining enough context for threshold and
+safety sections. If retrieval yields fewer than three usable chunks, the
+runtime passes through only those real chunks rather than inventing evidence.
+The optional cross-encoder's order is used when available, with the
+hybrid-fusion leader retained as a diversity guard. This is a prompt-budget
+control, not a trust decision: citation IDs are still assigned and validated
+server-side.
 
 Small local models can return valid JSON with an empty citation array or emit a
 cited `Answer:` paragraph with commentary. The parser accepts only those

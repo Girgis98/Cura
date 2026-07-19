@@ -49,6 +49,12 @@ error
 
 The client may call the stop endpoint with the streaming assistant message ID. A handoff/claim also cancels active in-process streams, but the persistent conversation state is the final ownership check.
 
+The `retrieval.completed` SSE event includes `candidate_count` (the ranked
+post-retrieval set), `context_source_count` (the source chunks actually placed
+in the LLM prompt), and the enforced context bounds (`context_source_minimum`
+and `context_source_maximum`). The normal prompt bounds are 3–6 when enough
+usable evidence exists; fewer real results are passed through unchanged.
+
 ## Retrieval test diagnostics
 
 Staff can call `POST /retrieval/test` for an authorized knowledge-base space to

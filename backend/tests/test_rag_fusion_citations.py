@@ -16,6 +16,12 @@ from app.rag.evidence import (
 from app.rag.fusion import deduplicate_candidates, reciprocal_rank_fusion
 from app.rag.retrieval import hybrid_retrieve_with_diagnostics
 from app.rag.types import GroundedAnswer, RetrievedChunk
+from app.rag.workflow import (
+    MAX_PROMPT_EVIDENCE_SOURCES,
+    MIN_PROMPT_EVIDENCE_SOURCES,
+    _prompt_evidence_limit,
+    _select_evidence_candidates,
+)
 
 
 def _chunk(
@@ -93,6 +99,23 @@ def test_candidate_deduplication_removes_exact_near_and_section_duplicates() -> 
     selected = deduplicate_candidates(candidates, near_duplicate_threshold=90, max_per_section=2)
 
     assert [chunk.chunk_id for chunk in selected] == ["A", "C"]
+
+
+def test_prompt_context_clamps_legacy_small_budgets_to_three_sources() -> None:
+    profile = type("Profile", (), {"settings_json": {"max_evidence_sources": 1}})()
+
+    assert _prompt_evidence_limit(profile) == MIN_PROMPT_EVIDENCE_SOURCES
+    assert _prompt_evidence_limit(type("Profile", (), {"settings_json": {}})()) == (
+        MAX_PROMPT_EVIDENCE_SOURCES
+    )
+
+
+def test_prompt_context_passes_through_only_real_candidates_when_fewer_than_three_exist() -> None:
+    two_candidates = [_chunk("A"), _chunk("B")]
+
+    selected = _select_evidence_candidates(two_candidates, two_candidates, limit=3)
+
+    assert [chunk.chunk_id for chunk in selected] == ["A", "B"]
 
 
 def test_citation_ids_are_prompt_local_and_validation_rejects_hallucinations() -> None:

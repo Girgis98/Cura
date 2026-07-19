@@ -187,7 +187,7 @@ query
   -> reciprocal rank fusion (k = 60)
   -> near-duplicate and source-diversity filtering
   -> optional reranker
-  -> bounded evidence prompt
+  -> bounded evidence prompt (3–6 chunks when available)
 ~~~
 
 Dense search helps semantic phrasing; lexical retrieval preserves exact
